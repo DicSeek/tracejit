@@ -117,9 +117,7 @@ pub fn serve_stdio(
                     _ => Err(format!("Unknown tool: {name}")),
                 };
                 match result {
-                    Ok(value) => {
-                        json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default()}], "structuredContent": value, "isError": false}})
-                    }
+                    Ok(value) => json!({"jsonrpc": "2.0", "id": id, "result": tool_result(value)}),
                     Err(message) => {
                         let code = protocol_error_code(&message);
                         let diagnostic = crate::security::redact(&message);
@@ -149,37 +147,82 @@ fn object_schema(properties: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
 }
 
+fn tool_result(value: Value) -> Value {
+    let mut result = json!({
+        "content": [{"type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default()}],
+        "isError": false
+    });
+    // MCP structuredContent is an object. Health snapshots remain JSON arrays in text content.
+    if value.is_object() {
+        result["structuredContent"] = value;
+    }
+    result
+}
+
+fn output_schema(success: Value) -> Value {
+    let error = object_schema(
+        json!({
+            "status": {"const": "protocol_error"},
+            "code": {"type": "string"},
+            "diagnostic": {"type": "string"}
+        }),
+        &["status", "code", "diagnostic"],
+    );
+    json!({"type": "object", "anyOf": [success, error]})
+}
+
+fn execute_params_schema() -> Value {
+    // Give model providers an explicit object schema. The VM enforces the
+    // narrower schema, including required fields, for the selected skill.
+    let properties = ir::all_skills()
+        .into_iter()
+        .flat_map(|skill| {
+            skill.input_schema["properties"]
+                .as_object()
+                .expect("built-in skill input schema must declare properties")
+                .clone()
+        })
+        .collect::<serde_json::Map<String, Value>>();
+    let mut schema = object_schema(Value::Object(properties), &[]);
+    schema["description"] = json!(
+        "For rust_workspace_preflight, use require_lockfile, expected_version or expected_license as needed. \
+         For repo_ci_compliance, provide required_workflows, required_triggers and rules. \
+         Use only fields for the selected skill."
+    );
+    schema
+}
+
 pub fn tool_definitions() -> Vec<ToolInfo> {
     vec![
         ToolInfo {
             name: "jit_execute".into(),
             description: "Execute an audited deterministic read-only repository skill. Returns fast_result, fallback_required, deopt_issued, execution_error, invalid_params, or capability_denied. Business check failures are normal fast results.".into(),
-            input_schema: object_schema(json!({"skill_id": {"type": "string", "enum": [tracejit_core::RUST_WORKSPACE_PREFLIGHT, tracejit_core::REPO_CI_COMPLIANCE]}, "workspace_root": {"type": "string", "description": "Absolute path to the repository root"}, "params": {"oneOf": [ir::rust_workspace_preflight().input_schema, ir::repo_ci_compliance().input_schema]}}), &["skill_id", "workspace_root", "params"]),
-            output_schema: json!({"type": "object", "required": ["status"], "properties": {"status": {"enum": ["fast_result", "fallback_required", "deopt_issued", "execution_error", "invalid_params", "capability_denied"]}}}),
+            input_schema: object_schema(json!({"skill_id": {"type": "string", "enum": [tracejit_core::RUST_WORKSPACE_PREFLIGHT, tracejit_core::REPO_CI_COMPLIANCE]}, "workspace_root": {"type": "string", "description": "Absolute path to the repository root"}, "params": execute_params_schema()}), &["skill_id", "workspace_root", "params"]),
+            output_schema: Some(output_schema(json!({"type": "object", "required": ["status"], "properties": {"status": {"enum": ["fast_result", "fallback_required", "deopt_issued", "execution_error", "invalid_params", "capability_denied"]}}}))),
         },
         ToolInfo {
             name: "jit_resume_deopt".into(),
             description: "Validate ticket session, scope, TTL, and dependency fingerprints; return idempotent logical checkpoints and remaining goals. Never treat these summaries as an OS snapshot.".into(),
             input_schema: object_schema(json!({"ticket_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}}), &["ticket_id"]),
-            output_schema: object_schema(json!({"state": {"type": "string"}, "checkpoint": {"type": ["object", "null"]}, "remaining_goals": {"type": "array"}, "contract": {"type": "object"}, "diagnostic": {"type": ["string", "null"]}}), &["state", "checkpoint", "remaining_goals", "contract", "diagnostic"]),
+            output_schema: Some(output_schema(object_schema(json!({"state": {"type": "string"}, "checkpoint": {"type": ["object", "null"]}, "remaining_goals": {"type": "array"}, "contract": {"type": "object"}, "diagnostic": {"type": ["string", "null"]}}), &["state", "checkpoint", "remaining_goals", "contract", "diagnostic"]))),
         },
         ToolInfo {
             name: "jit_complete_deopt".into(),
             description: "Idempotently settle host recovery after rechecking recorded dependencies. RecoveryClosed is protocol settlement, not proof that the host result is correct.".into(),
             input_schema: object_schema(json!({"ticket_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "outcome": {"type": "string", "enum": ["host_reported_completed", "oracle_validated", "host_reported_failed", "abandoned"]}, "result_summary": {"type": "string", "maxLength": 4096}}), &["ticket_id", "outcome", "result_summary"]),
-            output_schema: object_schema(json!({"state": {"enum": ["recovery_closed", "invalidated"]}, "host_outcome": {"type": "string"}, "diagnostic": {"type": "string"}}), &["state", "host_outcome", "diagnostic"]),
+            output_schema: Some(output_schema(object_schema(json!({"state": {"enum": ["recovery_closed", "invalidated"]}, "host_outcome": {"type": "string"}, "diagnostic": {"type": "string"}}), &["state", "host_outcome", "diagnostic"]))),
         },
         ToolInfo {
             name: "jit_health".into(),
-            description: "Read persistent activation, execution counters, Deopt rate, and quarantine state for every evolved version of a skill.".into(),
+            description: "Read persistent activation, execution counters, Deopt rate, and quarantine state for every evolved version of a skill. Returns a JSON array in text content.".into(),
             input_schema: object_schema(json!({"skill_id": {"type": "string", "enum": [tracejit_core::RUST_WORKSPACE_PREFLIGHT, tracejit_core::REPO_CI_COMPLIANCE]}}), &["skill_id"]),
-            output_schema: json!({"type": "array", "items": {"type": "object"}}),
+            output_schema: None,
         },
         ToolInfo {
             name: "jit_quarantine".into(),
             description: "Persistently quarantine an active evolved version. The change is shared with CLI and future MCP processes and cannot be reversed by activation.".into(),
             input_schema: object_schema(json!({"skill_id": {"type": "string", "enum": [tracejit_core::RUST_WORKSPACE_PREFLIGHT, tracejit_core::REPO_CI_COMPLIANCE]}, "version": {"type": "integer", "minimum": 2}}), &["skill_id", "version"]),
-            output_schema: json!({"type": "object", "required": ["skill_id", "version", "state"], "properties": {"state": {"const": "quarantined"}}}),
+            output_schema: Some(output_schema(json!({"type": "object", "required": ["skill_id", "version", "state"], "properties": {"state": {"const": "quarantined"}}}))),
         },
     ]
 }

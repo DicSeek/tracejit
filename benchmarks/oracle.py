@@ -76,6 +76,8 @@ def _parse_workflow_yaml(text: str) -> tuple[list[str], bool]:
             if match:
                 has_on = True
                 rest = match.group(1).strip()
+                if rest.startswith("[") and not rest.endswith("]"):
+                    raise ValueError("unclosed inline trigger list")
                 if rest.startswith("[") and rest.endswith("]"):
                     inner = rest[1:-1].strip()
                     if inner:
@@ -492,6 +494,25 @@ def validate(
 ) -> list[str]:
     if report.get("schema_version") != 1:
         return ["Unsupported schema_version"]
+    if report.get("status") == "fallback_required":
+        if (workspace_root is None or report.get("skill_id") != "repo_ci_compliance"
+                or report.get("reason_code") != "invalid_workflow_yaml"):
+            return ["Unsupported fallback claim"]
+        # The frozen malformed fixture has an unclosed top-level flow sequence.
+        # Other YAML syntax errors need a separate independent ground truth.
+        path = report.get("workflow")
+        if not isinstance(path, str) or not re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", path):
+            return ["Fallback must identify the malformed workflow"]
+        candidate = workspace_root / path
+        if (candidate.is_symlink() or not candidate.is_file()
+                or not candidate.resolve().is_relative_to(workspace_root.resolve())):
+            return ["Fallback workflow is missing or outside the workspace"]
+        try:
+            _parse_workflow_yaml(candidate.read_text(encoding="utf-8"))
+        except ValueError as error:
+            if str(error) == "unclosed inline trigger list":
+                return []
+        return ["Independent oracle did not reproduce the registered YAML error"]
     checks = report.get("checks")
     if not isinstance(checks, list) or any(
         not isinstance(check, dict) or check.get("status") not in ("pass", "fail", "not_applicable")

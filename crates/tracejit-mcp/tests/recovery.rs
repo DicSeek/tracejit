@@ -219,6 +219,67 @@ fn stdio_server_performs_initialize_tools_and_fast_execution() {
 }
 
 #[test]
+fn stdio_tool_discovery_uses_mcp_2025_06_18_schemas() {
+    let data = tempfile::tempdir().unwrap();
+    let mut store = Store::open(data.path()).unwrap();
+    let requests = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+        "\n",
+    );
+    let mut output = Vec::new();
+    tracejit_mcp::serve_stdio(&mut store, &mut requests.as_bytes(), &mut output).unwrap();
+    let output = String::from_utf8(output).unwrap();
+    let mut responses = output
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    assert_eq!(
+        responses.next().unwrap()["result"]["protocolVersion"],
+        "2025-06-18"
+    );
+    let listing = responses.next().unwrap();
+    assert!(responses.next().is_none());
+    let tools = listing["result"]["tools"].as_array().unwrap();
+    let names = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        names,
+        [
+            "jit_execute",
+            "jit_resume_deopt",
+            "jit_complete_deopt",
+            "jit_health",
+            "jit_quarantine"
+        ]
+        .into()
+    );
+    assert_eq!(tools.len(), names.len());
+    for tool in tools {
+        assert!(tool.get("input_schema").is_none());
+        assert!(tool.get("output_schema").is_none());
+        assert_eq!(tool["inputSchema"]["type"], "object");
+        assert!(tool["inputSchema"]["properties"].is_object());
+        if tool["name"] == "jit_health" {
+            assert!(tool.get("outputSchema").is_none());
+        } else {
+            assert_eq!(tool["outputSchema"]["type"], "object");
+        }
+        if tool["name"] == "jit_execute" {
+            let params = &tool["inputSchema"]["properties"]["params"];
+            assert_eq!(params["type"], "object");
+            assert!(params.get("oneOf").is_none());
+            assert_eq!(params["properties"]["require_lockfile"]["type"], "boolean");
+            assert_eq!(params["properties"]["required_workflows"]["type"], "array");
+        }
+    }
+}
+
+#[test]
 fn persisted_ticket_reopens_for_same_session_but_not_a_new_session() {
     let (workspace, data) = late_deopt();
     let ticket = {

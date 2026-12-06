@@ -90,10 +90,12 @@ fn mcp_health_and_quarantine_share_the_same_persistent_registry() {
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 5);
-    assert_eq!(
-        responses[2]["result"]["structuredContent"][0]["state"],
-        "active"
-    );
+    let health = &responses[2]["result"];
+    assert_eq!(health["isError"], false);
+    assert!(health.get("structuredContent").is_none());
+    let versions: Value =
+        serde_json::from_str(health["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(versions[0]["state"], "active");
     assert_eq!(
         responses[3]["result"]["structuredContent"]["state"],
         "quarantined"
