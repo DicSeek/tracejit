@@ -1,0 +1,6 @@
+# Merge this server entry into Codex CLI's config.toml after building tracejit.
+# Replace the executable and data directory with absolute paths on this machine.
+[mcp_servers.tracejit]
+command = 'D:\codex\tracejit\target\debug\tracejit.exe'
+args = ['--data-dir', 'C:\Users\YourName\AppData\Local\tracejit', 'serve']
+

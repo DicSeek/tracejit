@@ -1,0 +1,5 @@
+{
+  "skill_id": "repo_ci_compliance",
+  "reviewed_fields": ["required_workflows", "required_triggers", "rules"],
+  "declaration": "Each repository supplies all three fields; the native schema validates their types and literal-rule semantics."
+}

@@ -1,0 +1,252 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use cap_std::fs::Dir;
+use cap_std::fs_utf8::Dir as Utf8Dir;
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use sha2::{Digest, Sha256};
+use tracejit_core::EnvFingerprint;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReadError {
+    #[error("file not found: {0}")]
+    NotFound(String),
+    #[error("path escapes the workspace or traverses a symbolic link: {0}")]
+    UnsafePath(String),
+    #[error("file is larger than the {1}-byte read limit: {0}")]
+    TooLarge(String, u64),
+    #[error("unable to read {path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+pub struct ReadOnlyFs {
+    directory: Utf8Dir,
+    read_set: BTreeMap<String, String>,
+    bytes_read: u64,
+    max_file_bytes: u64,
+}
+
+impl ReadOnlyFs {
+    pub fn open(root: &Path) -> Result<Self, ReadError> {
+        let directory = Dir::open_ambient_dir(root, cap_std::ambient_authority())
+            .map(Utf8Dir::from_cap_std)
+            .map_err(|source| ReadError::Io {
+                path: root.display().to_string(),
+                source,
+            })?;
+        Ok(Self {
+            directory,
+            read_set: BTreeMap::new(),
+            bytes_read: 0,
+            max_file_bytes: 4 * 1024 * 1024,
+        })
+    }
+
+    pub fn read(&mut self, path: &str) -> Result<String, ReadError> {
+        self.read_with_limit(path, self.max_file_bytes, true)
+    }
+
+    pub fn read_with_limit(
+        &mut self,
+        path: &str,
+        limit: u64,
+        record: bool,
+    ) -> Result<String, ReadError> {
+        reject_path(path)?;
+        let metadata = self
+            .directory
+            .symlink_metadata(path)
+            .map_err(|source| map_io(path, source))?;
+        if metadata.file_type().is_symlink() {
+            return Err(ReadError::UnsafePath(path.into()));
+        }
+        if !metadata.is_file() {
+            return Err(ReadError::NotFound(path.into()));
+        }
+        if metadata.len() > limit {
+            return Err(ReadError::TooLarge(path.into(), limit));
+        }
+        let contents = self
+            .directory
+            .read_to_string(path)
+            .map_err(|source| map_io(path, source))?;
+        if contents.len() as u64 > limit {
+            return Err(ReadError::TooLarge(path.into(), limit));
+        }
+        if record {
+            self.bytes_read += contents.len() as u64;
+            self.read_set
+                .insert(path.into(), sha256(contents.as_bytes()));
+        }
+        Ok(contents)
+    }
+
+    pub fn exists(&self, path: &str) -> Result<bool, ReadError> {
+        reject_path(path)?;
+        match self.directory.symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                Err(ReadError::UnsafePath(path.into()))
+            }
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(source) => Err(map_io(path, source)),
+        }
+    }
+
+    pub fn glob(&mut self, patterns: &[String]) -> Result<BTreeSet<String>, ReadError> {
+        self.glob_impl(patterns, true)
+    }
+
+    pub fn glob_untracked(&mut self, patterns: &[String]) -> Result<BTreeSet<String>, ReadError> {
+        self.glob_impl(patterns, false)
+    }
+
+    fn glob_impl(
+        &mut self,
+        patterns: &[String],
+        record: bool,
+    ) -> Result<BTreeSet<String>, ReadError> {
+        let mut builder = GlobSetBuilder::new();
+        for pattern in patterns {
+            builder.add(Glob::new(pattern).map_err(|_| ReadError::UnsafePath(pattern.clone()))?);
+        }
+        let matcher = builder
+            .build()
+            .map_err(|_| ReadError::UnsafePath(patterns.join(",")))?;
+        let mut paths = BTreeSet::new();
+        self.walk(".", &matcher, 0, &mut paths)?;
+        if record {
+            self.record_glob(patterns, &paths);
+        }
+        Ok(paths)
+    }
+
+    fn walk(
+        &self,
+        prefix: &str,
+        matcher: &GlobSet,
+        depth: usize,
+        paths: &mut BTreeSet<String>,
+    ) -> Result<(), ReadError> {
+        if depth > 32 {
+            return Err(ReadError::UnsafePath(format!(
+                "directory nesting exceeds 32 at {prefix}"
+            )));
+        }
+        if prefix != "." {
+            let metadata = self
+                .directory
+                .symlink_metadata(prefix)
+                .map_err(|source| map_io(prefix, source))?;
+            if metadata.file_type().is_symlink() {
+                return Err(ReadError::UnsafePath(prefix.into()));
+            }
+        }
+        let entries = self
+            .directory
+            .read_dir(prefix)
+            .map_err(|source| map_io(prefix, source))?;
+        for entry in entries {
+            let entry = entry.map_err(|source| map_io(prefix, source))?;
+            let name = entry.file_name().map_err(|source| map_io(prefix, source))?;
+            if name == ".git" || name == "target" || name == "node_modules" {
+                continue;
+            }
+            let path = if prefix == "." {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let file_type = entry.file_type().map_err(|source| map_io(&path, source))?;
+            if file_type.is_symlink() {
+                if matcher.is_match(&path) {
+                    return Err(ReadError::UnsafePath(path));
+                }
+                continue;
+            }
+            if file_type.is_dir() {
+                self.walk(&path, matcher, depth + 1, paths)?;
+            } else if file_type.is_file() && matcher.is_match(&path) {
+                paths.insert(path);
+            }
+        }
+        Ok(())
+    }
+
+    fn record_glob(&mut self, patterns: &[String], paths: &BTreeSet<String>) {
+        let text = paths.iter().cloned().collect::<Vec<_>>().join("\n");
+        for pattern in patterns {
+            self.read_set
+                .insert(format!("glob:{pattern}"), sha256(text.as_bytes()));
+        }
+    }
+
+    pub fn bytes_read(&self) -> u64 {
+        self.bytes_read
+    }
+
+    pub fn read_set(&self) -> &BTreeMap<String, String> {
+        &self.read_set
+    }
+
+    pub fn fingerprint(
+        &self,
+        git_head: Option<String>,
+        worktree_digest: Option<String>,
+    ) -> EnvFingerprint {
+        EnvFingerprint {
+            git_head,
+            worktree_digest,
+            read_set: self.read_set.clone(),
+            glob_digests: self
+                .read_set
+                .iter()
+                .filter(|(path, _)| path.starts_with("glob:"))
+                .map(|(path, digest)| (path.trim_start_matches("glob:").into(), digest.clone()))
+                .collect(),
+        }
+    }
+}
+
+fn reject_path(path: &str) -> Result<(), ReadError> {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.starts_with('\\')
+        || path.contains(':')
+        || path
+            .split(['/', '\\'])
+            .any(|part| part == ".." || part.is_empty())
+    {
+        return Err(ReadError::UnsafePath(path.into()));
+    }
+    Ok(())
+}
+
+fn map_io(path: &str, source: std::io::Error) -> ReadError {
+    if source.kind() == std::io::ErrorKind::NotFound {
+        ReadError::NotFound(path.into())
+    } else {
+        ReadError::Io {
+            path: path.into(),
+            source,
+        }
+    }
+}
+
+pub fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub fn digest_rows<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    let mut hasher = Sha256::new();
+    for (path, digest) in rows {
+        hasher.update(path.len().to_le_bytes());
+        hasher.update(path.as_bytes());
+        hasher.update(digest.as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
+}

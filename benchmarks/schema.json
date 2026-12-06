@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["case", "arm", "cache", "repetition", "success", "tokens", "elapsed_ms", "vm_ms", "mcp_ms", "recovery_ms", "oracle_validated", "status"],
+  "properties": {
+    "case": {"type": "string"},
+    "arm": {"enum": ["baseline_a", "baseline_b", "system", "recovery_no_checkpoint"]},
+    "cache": {"enum": ["cold", "warm"]},
+    "repetition": {"type": "integer", "minimum": 0},
+    "success": {"type": "boolean"},
+    "tokens": {"type": "integer", "minimum": 0},
+    "elapsed_ms": {"type": "number", "minimum": 0},
+    "vm_ms": {"type": "number", "minimum": 0},
+    "mcp_ms": {"type": "number", "minimum": 0},
+    "recovery_ms": {"type": "number", "minimum": 0},
+    "oracle_validated": {"type": "boolean"},
+    "status": {"type": "string"},
+    "error": {"type": "string"}
+  },
+  "additionalProperties": true
+}
+

@@ -1,0 +1,18 @@
+[package]
+name = "tracejit-compiler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracejit-core = { path = "../tracejit-core" }
+tracejit-ingest = { path = "../tracejit-ingest" }
+tracejit-vm = { path = "../tracejit-vm" }
+
+[dev-dependencies]
+tempfile.workspace = true
+

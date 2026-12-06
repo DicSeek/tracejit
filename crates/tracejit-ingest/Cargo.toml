@@ -1,0 +1,19 @@
+[package]
+name = "tracejit-ingest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+rand.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracejit-core = { path = "../tracejit-core" }
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+

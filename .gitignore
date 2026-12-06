@@ -1,0 +1,11 @@
+/target
+/.tracejit
+*.db
+*.db-shm
+*.db-wal
+.idea/
+.vscode/
+__pycache__/
+*.py[cod]
+.mcp-trash/
+
