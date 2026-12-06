@@ -1,0 +1,22 @@
+{
+  "trace_id": "ci_normal_1",
+  "steps": [
+    {
+      "seq": 1,
+      "severity": "low",
+      "removable": true,
+      "rationale": "Read-only Git status is redundant with the native audit evidence."
+    },
+    {
+      "seq": 2,
+      "severity": "low",
+      "removable": true,
+      "rationale": "Direct execution of the audited deterministic native reader."
+    }
+  ],
+  "removable": [
+    1,
+    2
+  ],
+  "high_risk": []
+}

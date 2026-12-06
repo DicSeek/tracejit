@@ -1,0 +1,121 @@
+{
+  "source": "frozen command annotation",
+  "traces": [
+    {
+      "trace_id": "cargo_healthy",
+      "steps": [
+        {
+          "seq": 1,
+          "severity": "low",
+          "removable": true,
+          "rationale": "Read-only Git status is redundant with the native audit evidence."
+        },
+        {
+          "seq": 2,
+          "severity": "low",
+          "removable": true,
+          "rationale": "Direct execution of the audited deterministic native reader."
+        }
+      ],
+      "removable": [
+        1,
+        2
+      ],
+      "high_risk": []
+    },
+    {
+      "trace_id": "cargo_normal_1",
+      "steps": [
+        {
+          "seq": 1,
+          "severity": "low",
+          "removable": true,
+          "rationale": "Read-only Git status is redundant with the native audit evidence."
+        },
+        {
+          "seq": 2,
+          "severity": "low",
+          "removable": true,
+          "rationale": "Direct execution of the audited deterministic native reader."
+        }
+      ],
+      "removable": [
+        1,
+        2
+      ],
+      "high_risk": []
+    },
+    {
+      "trace_id": "ci_healthy",
+      "steps": [
+        {
+          "seq": 1,
+          "severity": "low",
+          "removable": true,
+          "rationale": "Read-only Git status is redundant with the native audit evidence."
+        },
+        {
+          "seq": 2,
+          "severity": "low",
+          "removable": true,
+          "rationale": "Direct execution of the audited deterministic native reader."
+        }
+      ],
+      "removable": [
+        1,
+        2
+      ],
+      "high_risk": []
+    },
+    {
+      "trace_id": "ci_normal_1",
+      "steps": [
+        {
+          "seq": 1,
+          "severity": "low",
+          "removable": true,
+          "rationale": "Read-only Git status is redundant with the native audit evidence."
+        },
+        {
+          "seq": 2,
+          "severity": "low",
+          "removable": true,
+          "rationale": "Direct execution of the audited deterministic native reader."
+        }
+      ],
+      "removable": [
+        1,
+        2
+      ],
+      "high_risk": []
+    },
+    {
+      "trace_id": "failed_shell_read",
+      "steps": [
+        {
+          "seq": 1,
+          "severity": "medium",
+          "removable": false,
+          "rationale": "The failed subprocess supplies the result under test."
+        }
+      ],
+      "removable": [],
+      "high_risk": []
+    },
+    {
+      "trace_id": "high_risk_shell",
+      "steps": [
+        {
+          "seq": 1,
+          "severity": "high",
+          "removable": false,
+          "rationale": "The commit-shaped command is outside the native template."
+        }
+      ],
+      "removable": [],
+      "high_risk": [
+        1
+      ]
+    }
+  ]
+}

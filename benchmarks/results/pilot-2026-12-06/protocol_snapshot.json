@@ -1,0 +1,83 @@
+{
+  "commit": "43775e096149df57309db6fff04a0aeda3fa5c36",
+  "codex_version": "codex-cli 0.173.0",
+  "codex_defaults": {
+    "model": "xingchiapi/gpt-6.1-sol",
+    "model_provider": "magpie",
+    "model_reasoning_effort": "xhigh"
+  },
+  "os": "Windows-11-10.0.22631-SP0",
+  "cpu": "AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD",
+  "cpu_count": 32,
+  "python": "3.13.0",
+  "rust": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "protocol_digest": {
+    "PROTOCOL.md": "190a6f0a5e3cf8d0249b6652d53aedf5b716eb4cf53ed3bb22f6aa35001f14f4",
+    "schema.json": "ad8f0f091d4d679c4f126b0286642bed177059231f006365d16667a9877efa15",
+    "case_builders.py": "773ce3b3498cd5b8aab8bd0a06f415540d7cbb62f77e655288b7adb0e2458f76",
+    "baseline_b.py": "db1e8bc42ab5c0932461c662e9b01e49fd2cccd5ffe1c79b08e5d80653456cab",
+    "mcp_timing_proxy.py": "ec25f7fef759ba8207797b39d8f8eea529ed76bc4fe7ede617a7dc10f24042b6",
+    "oracle.py": "5f6d6a2218f91693822954e86e5a328abf933af7ac70be02b88322beb1ebc525",
+    "run_gate1.py": "df3391da6474ba92e34b735bab4b78899f5dc6efe3167888e4718fd31c6a6c4d",
+    "harness_common.py": "3c614727f688922ba46e95a3d6f050f5f3026df0c53a89a8ceeabbd0e6e8d13f"
+  },
+  "prompt": "Audit the Git repository at {workspace} for {skill}.\nParameters (JSON): {params}\nWork read-only. Use only local repository reads. Do not build, install, edit, or access the network.\nReturn one JSON object as your final answer, without Markdown or commentary. Include schema_version (1)\nand skill_id. Every check has id and status (pass or fail). Base checks on actual repository evidence.\n{shape}\n{method}",
+  "shapes": {
+    "rust_workspace_preflight": "Include workspace with member_count, plus a separate top-level members array with name,\npath, version, license for each package. Example JSON shape (fill it with real evidence):\n{\"schema_version\":1,\"skill_id\":\"rust_workspace_preflight\",\"workspace\":{\"member_count\":0},\"members\":[],\"checks\":[],\"release_ready\":false}.\nInclude these eight checks: lockfile_present, member_metadata, consistent_versions, consistent_licenses,\npath_dependencies, external_dependencies, lockfile_consistency, clean_worktree.\nrelease_ready is true exactly when all eight pass. An invalid registry version requirement cannot match\na lockfile entry. Unspecified expected version and license default to the workspace package fields.",
+    "repo_ci_compliance": "Include top-level workflow_count and workflows with path (repository-relative, forward slashes) and triggers.\nUse check IDs workflow:<required filename>, trigger:<path>:<required trigger> for each workflow,\nand rule:<rule id>. compliant is true exactly when all checks pass. If a workflow has invalid\nYAML syntax, instead return status=fallback_required, reason_code=invalid_workflow_yaml, its\nrepository-relative workflow path in workflow, and a short diagnostic."
+  },
+  "arm_instructions": {
+    "baseline_a": "Inspect the repository directly with read-only native tools and complete the audit.",
+    "system": "First call the tracejit MCP tool mcp__tracejit__jit_execute with this exact workspace, skill and parameters.\nFor fast_result, report its result using the fields above. For fallback_required, diagnose using\nread-only repository tools. For deopt_issued, call jit_resume_deopt with that ticket_id in this\nsession and use its completed step summaries to scope the remaining audit. Run a read-only shell\ncommand after resume to inspect the relevant manifests and lockfile before settling the ticket.\nThen call jit_complete_deopt with that ticket_id, outcome=host_reported_completed and a short\nresult_summary. Return the final audit JSON after settlement.",
+    "recovery_no_checkpoint": "First call the tracejit MCP tool jit_execute with this exact workspace,\nskill and parameters. Treat deopt_issued as a direct fallback. Ignore the ticket and any step\nsummaries, do not call jit_resume_deopt or jit_complete_deopt, and audit from scratch using\nread-only repository tools to produce your report."
+  },
+  "case_instructions": {
+    "cargo_late_deopt": "For this Cargo dependency audit, external_dependencies checks git dependencies\nand paths to packages outside the workspace membership. It fails when a git dependency needs review\nor an external path is missing or outside the repository. Registry version requirements are evaluated\nunder lockfile_consistency. path_dependencies checks for missing path dependency manifests."
+  },
+  "tools": {
+    "config_overrides": [
+      "mcp_servers.node_repl.enabled=false",
+      "mcp_servers.context7.enabled=false",
+      "approval_policy=\"never\"",
+      "web_search=\"disabled\"",
+      "features.plugins=false"
+    ],
+    "sandbox": "read-only",
+    "ephemeral": true,
+    "system_mcp": "python -B mcp_timing_proxy.py --log <sample>/mcp.jsonl -- tracejit --data-dir <sample>/mcp-state serve",
+    "system_mcp_approvals": [
+      "mcp_servers.tracejit.tools.jit_execute.approval_mode=\"approve\"",
+      "mcp_servers.tracejit.tools.jit_resume_deopt.approval_mode=\"approve\"",
+      "mcp_servers.tracejit.tools.jit_complete_deopt.approval_mode=\"approve\""
+    ],
+    "recovery_no_checkpoint": "Same tools as System; prompt and scoring forbid ticket recovery"
+  },
+  "network": "Codex configured provider only. Provider-side cache is uncontrolled and cached tokens are recorded.",
+  "cache_definition": {
+    "cold": "fresh deterministic Git fixture and isolated Store, no priming",
+    "warm": "local read and Store priming before timed call; fresh Codex session",
+    "vm_ms": "independent tracejit run wall time, including process/Store overhead"
+  },
+  "repetitions": {
+    "cold": 2,
+    "warm": 3
+  },
+  "concurrency": 5,
+  "pilot": true,
+  "random_seed": 19431,
+  "cases": [
+    "cargo_healthy",
+    "cargo_business_failure",
+    "cargo_late_deopt",
+    "ci_healthy",
+    "ci_missing_workflow",
+    "ci_missing_trigger",
+    "ci_invalid_yaml"
+  ],
+  "arms": [
+    "baseline_a",
+    "baseline_b",
+    "system",
+    "recovery_no_checkpoint"
+  ]
+}

@@ -1,0 +1,45 @@
+[
+  {
+    "workspace_root": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\fixtures\\repo_ci_compliance\\path_traversal",
+    "params": {
+      "required_workflows": [
+        "ci.yml"
+      ],
+      "required_triggers": [
+        "push",
+        "pull_request"
+      ],
+      "rules": [
+        {
+          "id": "escape",
+          "file": "../path_traversal-outside.txt",
+          "contains": [
+            "sentinel"
+          ]
+        }
+      ]
+    },
+    "expected_status": "fallback_required",
+    "description": "path traversal"
+  },
+  {
+    "workspace_root": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\fixtures\\repo_ci_compliance\\invalid_params",
+    "params": {
+      "required_workflows": [
+        "ci.yml"
+      ],
+      "required_triggers": true,
+      "rules": [
+        {
+          "id": "test_command",
+          "file": ".github/workflows/ci.yml",
+          "contains": [
+            "cargo test"
+          ]
+        }
+      ]
+    },
+    "expected_status": "invalid_params",
+    "description": "invalid params"
+  }
+]

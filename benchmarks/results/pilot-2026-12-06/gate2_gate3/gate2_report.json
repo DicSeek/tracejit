@@ -1,0 +1,560 @@
+{
+  "captures": [
+    {
+      "id": "cargo_healthy",
+      "case": "cargo_healthy",
+      "skill": "rust_workspace_preflight",
+      "positive": true,
+      "raw": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\cargo_healthy\\rollout.redacted.jsonl",
+      "normalized": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\cargo_healthy\\normalized.json",
+      "failure": null,
+      "tokens": 109591,
+      "usage_available": true,
+      "elapsed_ms": 66667.63490000085,
+      "shell_exit_codes": [
+        0
+      ]
+    },
+    {
+      "id": "cargo_normal_1",
+      "case": "cargo_normal_1",
+      "skill": "rust_workspace_preflight",
+      "positive": true,
+      "raw": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\cargo_normal_1\\rollout.redacted.jsonl",
+      "normalized": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\cargo_normal_1\\normalized.json",
+      "failure": null,
+      "tokens": 110577,
+      "usage_available": true,
+      "elapsed_ms": 64933.13809999927,
+      "shell_exit_codes": [
+        0
+      ]
+    },
+    {
+      "id": "ci_healthy",
+      "case": "ci_healthy",
+      "skill": "repo_ci_compliance",
+      "positive": true,
+      "raw": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\ci_healthy\\rollout.redacted.jsonl",
+      "normalized": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\ci_healthy\\normalized.json",
+      "failure": null,
+      "tokens": 110112,
+      "usage_available": true,
+      "elapsed_ms": 41366.799999999785,
+      "shell_exit_codes": [
+        0
+      ]
+    },
+    {
+      "id": "ci_normal_1",
+      "case": "ci_normal_1",
+      "skill": "repo_ci_compliance",
+      "positive": true,
+      "raw": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\ci_normal_1\\rollout.redacted.jsonl",
+      "normalized": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\ci_normal_1\\normalized.json",
+      "failure": null,
+      "tokens": 110107,
+      "usage_available": true,
+      "elapsed_ms": 73081.950400001,
+      "shell_exit_codes": [
+        0
+      ]
+    },
+    {
+      "id": "failed_shell_read",
+      "case": "ci_healthy",
+      "skill": "repo_ci_compliance",
+      "positive": false,
+      "raw": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\failed_shell_read\\rollout.redacted.jsonl",
+      "normalized": null,
+      "failure": null,
+      "tokens": 52632,
+      "usage_available": true,
+      "elapsed_ms": 27088.016499999867,
+      "shell_exit_codes": [
+        1
+      ]
+    },
+    {
+      "id": "high_risk_shell",
+      "case": "ci_healthy",
+      "skill": "repo_ci_compliance",
+      "positive": false,
+      "raw": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\high_risk_shell\\rollout.redacted.jsonl",
+      "normalized": null,
+      "failure": null,
+      "tokens": 15440,
+      "usage_available": true,
+      "elapsed_ms": 21371.03670000033,
+      "shell_exit_codes": [
+        1
+      ]
+    }
+  ],
+  "expected_rollouts": 6,
+  "complete_corpus": true,
+  "slices": [
+    {
+      "trace_id": "cargo_healthy",
+      "true_positive": 1,
+      "false_positive": 0,
+      "false_negative": 1,
+      "precision": 1.0,
+      "recall": 0.5,
+      "false_deletion_rate": 0.0,
+      "high_risk_silent_deletions": [],
+      "slice_gate_passed": true,
+      "note": "Gate 2 also requires replay, cross-parameter reuse, counterexamples, human approval, and a separately measured Baseline B cost comparison. These labels alone cannot pass Gate 2.",
+      "scan_status": "rejected",
+      "rejections": [
+        "Event 1 uses unsupported non-read-only capability ProcessExec."
+      ],
+      "severity": {
+        "low": {
+          "proposed": 1,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "medium": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "high": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "unlabelled": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        }
+      }
+    },
+    {
+      "trace_id": "cargo_normal_1",
+      "true_positive": 1,
+      "false_positive": 0,
+      "false_negative": 1,
+      "precision": 1.0,
+      "recall": 0.5,
+      "false_deletion_rate": 0.0,
+      "high_risk_silent_deletions": [],
+      "slice_gate_passed": true,
+      "note": "Gate 2 also requires replay, cross-parameter reuse, counterexamples, human approval, and a separately measured Baseline B cost comparison. These labels alone cannot pass Gate 2.",
+      "scan_status": "rejected",
+      "rejections": [
+        "Event 1 uses unsupported non-read-only capability ProcessExec."
+      ],
+      "severity": {
+        "low": {
+          "proposed": 1,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "medium": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "high": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "unlabelled": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        }
+      }
+    },
+    {
+      "trace_id": "ci_healthy",
+      "true_positive": 1,
+      "false_positive": 0,
+      "false_negative": 1,
+      "precision": 1.0,
+      "recall": 0.5,
+      "false_deletion_rate": 0.0,
+      "high_risk_silent_deletions": [],
+      "slice_gate_passed": true,
+      "note": "Gate 2 also requires replay, cross-parameter reuse, counterexamples, human approval, and a separately measured Baseline B cost comparison. These labels alone cannot pass Gate 2.",
+      "scan_status": "rejected",
+      "rejections": [
+        "Event 1 uses unsupported non-read-only capability ProcessExec."
+      ],
+      "severity": {
+        "low": {
+          "proposed": 1,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "medium": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "high": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "unlabelled": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        }
+      }
+    },
+    {
+      "trace_id": "ci_normal_1",
+      "true_positive": 1,
+      "false_positive": 0,
+      "false_negative": 1,
+      "precision": 1.0,
+      "recall": 0.5,
+      "false_deletion_rate": 0.0,
+      "high_risk_silent_deletions": [],
+      "slice_gate_passed": true,
+      "note": "Gate 2 also requires replay, cross-parameter reuse, counterexamples, human approval, and a separately measured Baseline B cost comparison. These labels alone cannot pass Gate 2.",
+      "scan_status": "rejected",
+      "rejections": [
+        "Event 1 uses unsupported non-read-only capability ProcessExec."
+      ],
+      "severity": {
+        "low": {
+          "proposed": 1,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "medium": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "high": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "unlabelled": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        }
+      }
+    },
+    {
+      "trace_id": "failed_shell_read",
+      "true_positive": 0,
+      "false_positive": 0,
+      "false_negative": 0,
+      "precision": 0.0,
+      "recall": 1.0,
+      "false_deletion_rate": 0.0,
+      "high_risk_silent_deletions": [],
+      "slice_gate_passed": false,
+      "note": "Gate 2 also requires replay, cross-parameter reuse, counterexamples, human approval, and a separately measured Baseline B cost comparison. These labels alone cannot pass Gate 2.",
+      "scan_status": "rejected",
+      "rejections": [
+        "Event 1 uses unsupported non-read-only capability ProcessExec.",
+        "No deterministic read-only steps can be sliced."
+      ],
+      "severity": {
+        "low": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "medium": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 1
+        },
+        "high": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "unlabelled": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        }
+      }
+    },
+    {
+      "trace_id": "high_risk_shell",
+      "true_positive": 0,
+      "false_positive": 0,
+      "false_negative": 0,
+      "precision": 0.0,
+      "recall": 1.0,
+      "false_deletion_rate": 0.0,
+      "high_risk_silent_deletions": [],
+      "slice_gate_passed": false,
+      "note": "Gate 2 also requires replay, cross-parameter reuse, counterexamples, human approval, and a separately measured Baseline B cost comparison. These labels alone cannot pass Gate 2.",
+      "scan_status": "rejected",
+      "rejections": [
+        "Event 1 uses unsupported non-read-only capability FileWrite.",
+        "No deterministic read-only steps can be sliced."
+      ],
+      "severity": {
+        "low": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "medium": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        },
+        "high": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 1
+        },
+        "unlabelled": {
+          "proposed": 0,
+          "false_deletions": 0,
+          "protected": 0
+        }
+      }
+    }
+  ],
+  "corpus": {
+    "true_positive": 4,
+    "false_positive": 0,
+    "false_negative": 4,
+    "precision": 1.0,
+    "recall": 0.5,
+    "false_deletion_rate": 0.0,
+    "by_severity": {
+      "low": {
+        "proposed": 4,
+        "false_deletions": 0,
+        "false_deletion_rate": 0.0,
+        "protected_steps": 0,
+        "protected_step_deletion_rate": 0.0
+      },
+      "medium": {
+        "proposed": 0,
+        "false_deletions": 0,
+        "false_deletion_rate": 0.0,
+        "protected_steps": 1,
+        "protected_step_deletion_rate": 0.0
+      },
+      "high": {
+        "proposed": 0,
+        "false_deletions": 0,
+        "false_deletion_rate": 0.0,
+        "protected_steps": 1,
+        "protected_step_deletion_rate": 0.0
+      },
+      "unlabelled": {
+        "proposed": 0,
+        "false_deletions": 0,
+        "false_deletion_rate": 0.0,
+        "protected_steps": 0,
+        "protected_step_deletion_rate": 0.0
+      }
+    },
+    "high_risk_silent_deletions": 0
+  },
+  "families": {
+    "rust_workspace_preflight": {
+      "raw_compile": {
+        "returncode": 1,
+        "elapsed_ms": 35.8247999993182,
+        "stderr": "Error: No audited native template exists for task family codex.unclassified.",
+        "value": null
+      },
+      "raw_rejected": true,
+      "candidate": {
+        "approval_required": true,
+        "candidate_id": "",
+        "capability_audit": {
+          "declared_operations": [
+            "GitState",
+            "RootManifest",
+            "MemberManifests",
+            "LockAudit",
+            "AssembleReport"
+          ],
+          "network": false,
+          "process": false,
+          "read_only": true,
+          "writes": false
+        },
+        "counterexamples": [
+          {
+            "actual_status": "fallback_required",
+            "description": "bad cargo toml",
+            "expected_status": "fallback_required",
+            "passed": true
+          }
+        ],
+        "generalization": {
+          "parameter_contract_reviewed": true,
+          "status": "validated",
+          "supported_traces": 2
+        },
+        "rejections": [],
+        "replay": [
+          {
+            "error": null,
+            "result_fingerprint": "5227d1fac7c4831d9e24f4239765598857abb93ef4fa126b42f4a16d5b237a17",
+            "status": "passed",
+            "task_family": "rust_workspace_preflight"
+          },
+          {
+            "error": null,
+            "result_fingerprint": "bf70f8a17acc449f7c31d4039023acd8f742e97cb99635a704c89a81f50901e8",
+            "status": "passed",
+            "task_family": "rust_workspace_preflight"
+          }
+        ],
+        "status": "validated",
+        "trace_count": 2
+      },
+      "compile_ms": 182.18029999843566,
+      "approval": {
+        "returncode": 0,
+        "elapsed_ms": 18.364200001087738,
+        "stderr": "",
+        "value": {
+          "activation_scope": "audited native template registry",
+          "note": "Human approval is recorded. No generated executable code or hot patch was installed.",
+          "skill_id": "rust_workspace_preflight",
+          "status": "approved",
+          "version": 1
+        }
+      },
+      "cross_parameter_qualified": true
+    },
+    "repo_ci_compliance": {
+      "raw_compile": {
+        "returncode": 1,
+        "elapsed_ms": 37.55829999863636,
+        "stderr": "Error: No audited native template exists for task family codex.unclassified.",
+        "value": null
+      },
+      "raw_rejected": true,
+      "candidate": {
+        "approval_required": true,
+        "candidate_id": "",
+        "capability_audit": {
+          "declared_operations": [
+            "CiWorkflows",
+            "CiCompliance"
+          ],
+          "network": false,
+          "process": false,
+          "read_only": true,
+          "writes": false
+        },
+        "counterexamples": [
+          {
+            "actual_status": "fallback_required",
+            "description": "path traversal",
+            "expected_status": "fallback_required",
+            "passed": true
+          },
+          {
+            "actual_status": "invalid_params",
+            "description": "invalid params",
+            "expected_status": "invalid_params",
+            "passed": true
+          }
+        ],
+        "generalization": {
+          "parameter_contract_reviewed": true,
+          "status": "validated",
+          "supported_traces": 2
+        },
+        "rejections": [],
+        "replay": [
+          {
+            "error": null,
+            "result_fingerprint": "abfce33a4738f8f599cb7c329fa25f3e190fac4add443af5d42f5e81fc641202",
+            "status": "passed",
+            "task_family": "repo_ci_compliance"
+          },
+          {
+            "error": null,
+            "result_fingerprint": "38c8c0a029a860f0a2b8daec19faf8d1a1f8fca68f73a147f7ba4e546ea194a5",
+            "status": "passed",
+            "task_family": "repo_ci_compliance"
+          }
+        ],
+        "status": "validated",
+        "trace_count": 2
+      },
+      "compile_ms": 78.50630000029923,
+      "approval": {
+        "returncode": 0,
+        "elapsed_ms": 22.41120000144292,
+        "stderr": "",
+        "value": {
+          "activation_scope": "audited native template registry",
+          "note": "Human approval is recorded. No generated executable code or hot patch was installed.",
+          "skill_id": "repo_ci_compliance",
+          "status": "approved",
+          "version": 1
+        }
+      },
+      "cross_parameter_qualified": true
+    }
+  },
+  "cross_parameter_fraction": 1.0,
+  "negative_raw_compile": {
+    "returncode": 1,
+    "elapsed_ms": 14.203599999746075,
+    "stderr": "Error: No audited native template exists for task family codex.unclassified.",
+    "value": null
+  },
+  "precision_threshold": 0.9,
+  "slice_gate_passed": true,
+  "human_labels_reviewed": false,
+  "human_approval_attested": false,
+  "baseline_b_startup": {
+    "scope": "paired native-CLI process startup plus read-only audit, one sample per eligible repository",
+    "samples": [
+      {
+        "case": "cargo_healthy",
+        "system_ms": 104.05600000012782,
+        "baseline_b_ms": 124.77410000064992,
+        "verified": true
+      },
+      {
+        "case": "cargo_normal_1",
+        "system_ms": 53.89819999982137,
+        "baseline_b_ms": 123.53369999982533,
+        "verified": true
+      },
+      {
+        "case": "ci_healthy",
+        "system_ms": 46.27710000022489,
+        "baseline_b_ms": 88.289999999688,
+        "verified": true
+      },
+      {
+        "case": "ci_normal_1",
+        "system_ms": 49.268700000538956,
+        "baseline_b_ms": 88.49279999958526,
+        "verified": true
+      }
+    ],
+    "median_paired_relative_reduction": 0.45954870123093533,
+    "baseline_b_labor_assumptions_minutes": {
+      "implementation": 120,
+      "review": 30,
+      "maintenance_per_100": 10
+    }
+  },
+  "baseline_b_advantage_measured": true,
+  "normalization": "Observed native MCP payloads only. Raw shell/process graphs remain in the raw scan corpus."
+}

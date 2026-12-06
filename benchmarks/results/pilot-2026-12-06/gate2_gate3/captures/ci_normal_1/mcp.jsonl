@@ -1,0 +1,4 @@
+{"method": "server/discover", "tool": null, "elapsed_ms": 90.0328, "mcp_ms": 90.0328, "recovery_ms": 0, "status": "protocol_error", "ticket_id": null, "code": null}
+{"method": "initialize", "tool": null, "elapsed_ms": 0.0594, "mcp_ms": 0.0594, "recovery_ms": 0, "status": "ok", "ticket_id": null, "code": null}
+{"method": "tools/list", "tool": null, "elapsed_ms": 0.3178, "mcp_ms": 0.3178, "recovery_ms": 0, "status": "ok", "ticket_id": null, "code": null}
+{"method": "tools/call", "tool": "jit_execute", "elapsed_ms": 8.1704, "mcp_ms": 8.1704, "recovery_ms": 0, "status": "fast_result", "ticket_id": null, "code": null}

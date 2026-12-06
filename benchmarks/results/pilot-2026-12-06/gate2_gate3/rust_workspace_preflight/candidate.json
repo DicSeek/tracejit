@@ -1,0 +1,355 @@
+{
+  "candidate_id": "cand_e12f5d6e25b4e6081f284a94",
+  "skill": {
+    "id": "rust_workspace_preflight",
+    "version": 1,
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "expected_license": {
+          "type": "string"
+        },
+        "expected_version": {
+          "type": "string"
+        },
+        "require_lockfile": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "diagnostics": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "evidence": {
+                "type": "object"
+              },
+              "id": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "not_applicable"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "status",
+              "diagnostics",
+              "evidence"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "dependencies": {
+          "type": "object"
+        },
+        "git": {
+          "type": "object"
+        },
+        "limitations": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "members": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "release_ready": {
+          "type": "boolean"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "skill_id": {
+          "const": "rust_workspace_preflight"
+        },
+        "workspace": {
+          "type": "object"
+        },
+        "workspace_root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "skill_id",
+        "workspace_root",
+        "release_ready",
+        "git",
+        "workspace",
+        "members",
+        "dependencies",
+        "checks",
+        "limitations"
+      ],
+      "type": "object"
+    },
+    "applicability": [
+      {
+        "id": "cargo.workspace",
+        "category": "applicability",
+        "kind": "cargo_workspace",
+        "description": "The root manifest declares a Cargo workspace."
+      },
+      {
+        "id": "cargo.semantics",
+        "category": "applicability",
+        "kind": "supported_cargo_semantics",
+        "description": "All workspace and dependency declarations are within the supported Cargo subset."
+      },
+      {
+        "id": "report.schema",
+        "category": "execution",
+        "kind": "output_schema",
+        "description": "The report matches the declared output schema."
+      }
+    ],
+    "steps": [
+      {
+        "id": "git_state",
+        "op": "git_state",
+        "execution_guards": [
+          {
+            "id": "git_state.completed",
+            "category": "execution",
+            "kind": "tool_completed",
+            "description": "The native operator completed without an execution error."
+          }
+        ],
+        "outcome_checks": [],
+        "reads": {
+          "files": [
+            ".git/HEAD"
+          ],
+          "globs": [],
+          "directories": []
+        }
+      },
+      {
+        "id": "root_manifest",
+        "op": "root_manifest",
+        "execution_guards": [
+          {
+            "id": "root_manifest.completed",
+            "category": "execution",
+            "kind": "tool_completed",
+            "description": "The native operator completed without an execution error."
+          }
+        ],
+        "outcome_checks": [],
+        "reads": {
+          "files": [
+            "Cargo.toml"
+          ],
+          "globs": [],
+          "directories": []
+        }
+      },
+      {
+        "id": "member_manifests",
+        "op": "member_manifests",
+        "execution_guards": [
+          {
+            "id": "member_manifests.completed",
+            "category": "execution",
+            "kind": "tool_completed",
+            "description": "The native operator completed without an execution error."
+          }
+        ],
+        "outcome_checks": [],
+        "reads": {
+          "files": [
+            "Cargo.toml"
+          ],
+          "globs": [
+            "workspace.members minus workspace.exclude"
+          ],
+          "directories": []
+        }
+      },
+      {
+        "id": "lock_audit",
+        "op": "lock_audit",
+        "execution_guards": [
+          {
+            "id": "lock_audit.completed",
+            "category": "execution",
+            "kind": "tool_completed",
+            "description": "The native operator completed without an execution error."
+          }
+        ],
+        "outcome_checks": [
+          {
+            "id": "lockfile_present",
+            "kind": "lockfile_present",
+            "required": true,
+            "description": "Cargo.lock exists when required."
+          },
+          {
+            "id": "path_dependencies",
+            "kind": "declared_path_dependencies_exist",
+            "required": true,
+            "description": "Every external declared path dependency has a manifest."
+          },
+          {
+            "id": "external_dependencies",
+            "kind": "external_dependencies_reviewed",
+            "required": true,
+            "description": "External path and git dependencies are enumerated for review."
+          }
+        ],
+        "reads": {
+          "files": [
+            "Cargo.lock"
+          ],
+          "globs": [],
+          "directories": []
+        }
+      },
+      {
+        "id": "assemble_report",
+        "op": "assemble_report",
+        "execution_guards": [
+          {
+            "id": "assemble_report.completed",
+            "category": "execution",
+            "kind": "tool_completed",
+            "description": "The native operator completed without an execution error."
+          }
+        ],
+        "outcome_checks": [
+          {
+            "id": "member_metadata",
+            "kind": "member_metadata",
+            "required": true,
+            "description": "All workspace members have a version and license."
+          },
+          {
+            "id": "consistent_versions",
+            "kind": "consistent_versions",
+            "required": true,
+            "description": "Member versions agree with the requested workspace version."
+          },
+          {
+            "id": "consistent_licenses",
+            "kind": "consistent_licenses",
+            "required": true,
+            "description": "Member licenses agree with the requested workspace license."
+          }
+        ],
+        "reads": {
+          "files": [],
+          "globs": [],
+          "directories": []
+        }
+      }
+    ],
+    "capabilities": {
+      "filesystem": {
+        "files": [
+          "Cargo.toml",
+          "Cargo.lock",
+          "<member>/Cargo.toml"
+        ],
+        "globs": [
+          "workspace.members"
+        ],
+        "directories": []
+      },
+      "git_read_only": true,
+      "process": false,
+      "network": false,
+      "writes": false
+    },
+    "recovery_policy": {
+      "min_completed_steps": 3,
+      "min_read_bytes": 1024,
+      "min_read_files": 2,
+      "ttl_seconds": 900
+    },
+    "known_limitations": [
+      "Cargo target-specific dependencies are enumerated but not evaluated against the host target.",
+      "Unquoted TOML dotted dependency keys are rejected rather than interpreted heuristically.",
+      "Only Cargo workspace member glob and exclude expansion is supported; Cargo feature resolution is outside the report."
+    ]
+  },
+  "parameter_contract": {
+    "skill_id": "rust_workspace_preflight",
+    "reviewed_fields": [
+      "expected_license",
+      "expected_version",
+      "require_lockfile"
+    ],
+    "declaration": "All accepted input fields are reviewed in the seed template contract."
+  },
+  "compile_report": {
+    "candidate_id": "",
+    "status": "validated",
+    "trace_count": 2,
+    "replay": [
+      {
+        "task_family": "rust_workspace_preflight",
+        "status": "passed",
+        "result_fingerprint": "5227d1fac7c4831d9e24f4239765598857abb93ef4fa126b42f4a16d5b237a17",
+        "error": null
+      },
+      {
+        "task_family": "rust_workspace_preflight",
+        "status": "passed",
+        "result_fingerprint": "bf70f8a17acc449f7c31d4039023acd8f742e97cb99635a704c89a81f50901e8",
+        "error": null
+      }
+    ],
+    "counterexamples": [
+      {
+        "description": "bad cargo toml",
+        "expected_status": "fallback_required",
+        "actual_status": "fallback_required",
+        "passed": true
+      }
+    ],
+    "rejections": [],
+    "generalization": {
+      "supported_traces": 2,
+      "parameter_contract_reviewed": true,
+      "status": "validated"
+    },
+    "capability_audit": {
+      "read_only": true,
+      "process": false,
+      "network": false,
+      "writes": false,
+      "declared_operations": [
+        "GitState",
+        "RootManifest",
+        "MemberManifests",
+        "LockAudit",
+        "AssembleReport"
+      ]
+    },
+    "approval_required": true
+  }
+}

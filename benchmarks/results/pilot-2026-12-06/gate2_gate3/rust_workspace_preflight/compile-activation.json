@@ -1,0 +1,7 @@
+{
+  "status": "approved",
+  "skill_id": "rust_workspace_preflight",
+  "version": 1,
+  "activation_scope": "audited native template registry",
+  "note": "Human approval is recorded. No generated executable code or hot patch was installed."
+}

@@ -1,0 +1,8 @@
+[
+  {
+    "workspace_root": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\fixtures\\rust_workspace_preflight\\bad_cargo_toml",
+    "params": {},
+    "expected_status": "fallback_required",
+    "description": "bad cargo toml"
+  }
+]

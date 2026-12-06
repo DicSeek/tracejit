@@ -1,0 +1,9 @@
+{
+  "skill_id": "rust_workspace_preflight",
+  "reviewed_fields": [
+    "require_lockfile",
+    "expected_version",
+    "expected_license"
+  ],
+  "declaration": "All accepted input fields are reviewed in the seed template contract."
+}

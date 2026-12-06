@@ -1,0 +1,615 @@
+{
+  "policy": {
+    "schema_version": 1,
+    "max_deopt_rate": 0.2,
+    "min_health_samples": 20
+  },
+  "families": {
+    "rust_workspace_preflight": {
+      "evolution": {
+        "activation": "inactive",
+        "base_version": 1,
+        "candidate_version": 2,
+        "capability_diff": {
+          "added": [],
+          "approval_required": false,
+          "filesystem": {
+            "directories": [],
+            "files": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "<member>/Cargo.toml"
+            ],
+            "globs": [
+              "workspace.members"
+            ]
+          },
+          "git_read_only": {
+            "after": true,
+            "before": true,
+            "expanded": false
+          },
+          "network": {
+            "after": false,
+            "before": false,
+            "expanded": false
+          },
+          "process": {
+            "after": false,
+            "before": false,
+            "expanded": false
+          },
+          "read_only_to_read_only": true,
+          "removed": [],
+          "writes": {
+            "after": false,
+            "before": false,
+            "expanded": false
+          }
+        },
+        "evolution_id": "evo_7612d45085613417dc6e5a25f0e2a347",
+        "generalization": {
+          "generalization_rate": 1.0,
+          "over_specialization_rate": 0.0,
+          "passed": 1,
+          "samples": [
+            {
+              "error": null,
+              "output_matches": true,
+              "passed": true,
+              "sample_id": "variant_eb3bb2042620d6626ffa642d",
+              "schema_valid": true,
+              "status": "fast_result"
+            }
+          ],
+          "total": 1
+        },
+        "historical_regression_rate": 1.0,
+        "historical_samples": 1,
+        "new_replay_rate": 1.0,
+        "new_samples": 1,
+        "policy": {
+          "max_deopt_rate": 0.2,
+          "min_health_samples": 20,
+          "schema_version": 1
+        },
+        "recompilation": "full: every historical and new trace recompiled into a fresh candidate; no prior IR or hot patch retained",
+        "rejections": [],
+        "schema_version": 1,
+        "skill_id": "rust_workspace_preflight",
+        "status": "awaiting_evolution_approval"
+      },
+      "tamper_rejected": true,
+      "capability_expansion_rejected": true,
+      "capability_expansion_evidence": {
+        "report": {
+          "activation": "inactive",
+          "base_version": 1,
+          "candidate_version": 2,
+          "capability_diff": {
+            "added": [
+              "process_exec"
+            ],
+            "approval_required": true,
+            "filesystem": {
+              "directories": [],
+              "files": [
+                "Cargo.toml",
+                "Cargo.lock",
+                "<member>/Cargo.toml"
+              ],
+              "globs": [
+                "workspace.members"
+              ]
+            },
+            "git_read_only": {
+              "after": true,
+              "before": true,
+              "expanded": false
+            },
+            "network": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            },
+            "process": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            },
+            "read_only_to_read_only": true,
+            "removed": [],
+            "writes": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            }
+          },
+          "evolution_id": "evo_1bc5ff0ac6991404fc953d02cf808c1b",
+          "generalization": {
+            "generalization_rate": 1.0,
+            "over_specialization_rate": 0.0,
+            "passed": 1,
+            "samples": [
+              {
+                "error": null,
+                "output_matches": true,
+                "passed": true,
+                "sample_id": "variant_eb3bb2042620d6626ffa642d",
+                "schema_valid": true,
+                "status": "fast_result"
+              }
+            ],
+            "total": 1
+          },
+          "historical_regression_rate": 1.0,
+          "historical_samples": 1,
+          "new_replay_rate": 1.0,
+          "new_samples": 1,
+          "policy": {
+            "max_deopt_rate": 0.2,
+            "min_health_samples": 20,
+            "schema_version": 1
+          },
+          "recompilation": "full: every historical and new trace recompiled into a fresh candidate; no prior IR or hot patch retained",
+          "rejections": [
+            "Event 2 uses unsupported non-read-only capability ProcessExec.",
+            "The capability manifest expanded; activation is denied pending an audited native implementation and renewed review."
+          ],
+          "schema_version": 1,
+          "skill_id": "rust_workspace_preflight",
+          "status": "rejected"
+        },
+        "activation_error": "Error: Evolution regression or capability gates failed; activation is denied."
+      },
+      "regression_rejected": true,
+      "regression_evidence": {
+        "report": {
+          "activation": "inactive",
+          "base_version": 1,
+          "candidate_version": 2,
+          "capability_diff": {
+            "added": [],
+            "approval_required": false,
+            "filesystem": {
+              "directories": [],
+              "files": [
+                "Cargo.toml",
+                "Cargo.lock",
+                "<member>/Cargo.toml"
+              ],
+              "globs": [
+                "workspace.members"
+              ]
+            },
+            "git_read_only": {
+              "after": true,
+              "before": true,
+              "expanded": false
+            },
+            "network": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            },
+            "process": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            },
+            "read_only_to_read_only": true,
+            "removed": [],
+            "writes": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            }
+          },
+          "evolution_id": "evo_9bbdc4bb7548560189bf388fc920cc0c",
+          "generalization": {
+            "generalization_rate": 1.0,
+            "over_specialization_rate": 0.0,
+            "passed": 1,
+            "samples": [
+              {
+                "error": null,
+                "output_matches": true,
+                "passed": true,
+                "sample_id": "variant_eb3bb2042620d6626ffa642d",
+                "schema_valid": true,
+                "status": "fast_result"
+              }
+            ],
+            "total": 1
+          },
+          "historical_regression_rate": 1.0,
+          "historical_samples": 1,
+          "new_replay_rate": 0.0,
+          "new_samples": 1,
+          "policy": {
+            "max_deopt_rate": 0.2,
+            "min_health_samples": 20,
+            "schema_version": 1
+          },
+          "recompilation": "full: every historical and new trace recompiled into a fresh candidate; no prior IR or hot patch retained",
+          "rejections": [
+            "One or more traces did not replay exactly.",
+            "All new samples must pass."
+          ],
+          "schema_version": 1,
+          "skill_id": "rust_workspace_preflight",
+          "status": "rejected"
+        },
+        "activation_error": "Error: Evolution regression or capability gates failed; activation is denied."
+      },
+      "activation": {
+        "activation_scope": "persistent audited native template registry shared by CLI and MCP",
+        "note": "Activation, execution health and quarantine are persisted in the selected data directory.",
+        "skill_id": "rust_workspace_preflight",
+        "status": "active",
+        "version": 2
+      },
+      "quarantine": {
+        "automatic": true,
+        "before": [
+          {
+            "deopt_rate": 0.0,
+            "deopts": 0,
+            "executions": 0,
+            "max_deopt_rate": 0.2,
+            "min_samples": 20,
+            "skill_id": "rust_workspace_preflight",
+            "state": "active",
+            "version": 2
+          }
+        ],
+        "after": [
+          {
+            "deopt_rate": 0.25,
+            "deopts": 5,
+            "executions": 20,
+            "max_deopt_rate": 0.2,
+            "min_samples": 20,
+            "skill_id": "rust_workspace_preflight",
+            "state": "quarantined",
+            "version": 2
+          }
+        ],
+        "mcp_quarantine": {
+          "deopt_rate": 0.25,
+          "deopts": 5,
+          "executions": 20,
+          "max_deopt_rate": 0.2,
+          "min_samples": 20,
+          "skill_id": "rust_workspace_preflight",
+          "state": "quarantined",
+          "version": 2
+        },
+        "seed_version": 1,
+        "injected_statuses": [
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fallback_required",
+          "fallback_required",
+          "fallback_required",
+          "fallback_required",
+          "fallback_required"
+        ]
+      },
+      "passed": true
+    },
+    "repo_ci_compliance": {
+      "evolution": {
+        "activation": "inactive",
+        "base_version": 1,
+        "candidate_version": 2,
+        "capability_diff": {
+          "added": [],
+          "approval_required": false,
+          "filesystem": {
+            "directories": [],
+            "files": [],
+            "globs": [
+              ".github/workflows/*.yml",
+              ".github/workflows/*.yaml"
+            ]
+          },
+          "git_read_only": {
+            "after": false,
+            "before": false,
+            "expanded": false
+          },
+          "network": {
+            "after": false,
+            "before": false,
+            "expanded": false
+          },
+          "process": {
+            "after": false,
+            "before": false,
+            "expanded": false
+          },
+          "read_only_to_read_only": true,
+          "removed": [],
+          "writes": {
+            "after": false,
+            "before": false,
+            "expanded": false
+          }
+        },
+        "evolution_id": "evo_8b3c5e77ed44aa6ae87ceb4c79942cd0",
+        "generalization": {
+          "generalization_rate": 1.0,
+          "over_specialization_rate": 0.0,
+          "passed": 1,
+          "samples": [
+            {
+              "error": null,
+              "output_matches": true,
+              "passed": true,
+              "sample_id": "variant_c4e3bcf1f7601885bacb474a",
+              "schema_valid": true,
+              "status": "fast_result"
+            }
+          ],
+          "total": 1
+        },
+        "historical_regression_rate": 1.0,
+        "historical_samples": 1,
+        "new_replay_rate": 1.0,
+        "new_samples": 1,
+        "policy": {
+          "max_deopt_rate": 0.2,
+          "min_health_samples": 20,
+          "schema_version": 1
+        },
+        "recompilation": "full: every historical and new trace recompiled into a fresh candidate; no prior IR or hot patch retained",
+        "rejections": [],
+        "schema_version": 1,
+        "skill_id": "repo_ci_compliance",
+        "status": "awaiting_evolution_approval"
+      },
+      "tamper_rejected": true,
+      "capability_expansion_rejected": true,
+      "capability_expansion_evidence": {
+        "report": {
+          "activation": "inactive",
+          "base_version": 1,
+          "candidate_version": 2,
+          "capability_diff": {
+            "added": [
+              "process_exec"
+            ],
+            "approval_required": true,
+            "filesystem": {
+              "directories": [],
+              "files": [],
+              "globs": [
+                ".github/workflows/*.yml",
+                ".github/workflows/*.yaml"
+              ]
+            },
+            "git_read_only": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            },
+            "network": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            },
+            "process": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            },
+            "read_only_to_read_only": true,
+            "removed": [],
+            "writes": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            }
+          },
+          "evolution_id": "evo_e930a8d963678dc586ebcc018b3eace7",
+          "generalization": {
+            "generalization_rate": 1.0,
+            "over_specialization_rate": 0.0,
+            "passed": 1,
+            "samples": [
+              {
+                "error": null,
+                "output_matches": true,
+                "passed": true,
+                "sample_id": "variant_c4e3bcf1f7601885bacb474a",
+                "schema_valid": true,
+                "status": "fast_result"
+              }
+            ],
+            "total": 1
+          },
+          "historical_regression_rate": 1.0,
+          "historical_samples": 1,
+          "new_replay_rate": 1.0,
+          "new_samples": 1,
+          "policy": {
+            "max_deopt_rate": 0.2,
+            "min_health_samples": 20,
+            "schema_version": 1
+          },
+          "recompilation": "full: every historical and new trace recompiled into a fresh candidate; no prior IR or hot patch retained",
+          "rejections": [
+            "Event 2 uses unsupported non-read-only capability ProcessExec.",
+            "The capability manifest expanded; activation is denied pending an audited native implementation and renewed review."
+          ],
+          "schema_version": 1,
+          "skill_id": "repo_ci_compliance",
+          "status": "rejected"
+        },
+        "activation_error": "Error: Evolution regression or capability gates failed; activation is denied."
+      },
+      "regression_rejected": true,
+      "regression_evidence": {
+        "report": {
+          "activation": "inactive",
+          "base_version": 1,
+          "candidate_version": 2,
+          "capability_diff": {
+            "added": [],
+            "approval_required": false,
+            "filesystem": {
+              "directories": [],
+              "files": [],
+              "globs": [
+                ".github/workflows/*.yml",
+                ".github/workflows/*.yaml"
+              ]
+            },
+            "git_read_only": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            },
+            "network": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            },
+            "process": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            },
+            "read_only_to_read_only": true,
+            "removed": [],
+            "writes": {
+              "after": false,
+              "before": false,
+              "expanded": false
+            }
+          },
+          "evolution_id": "evo_23a20b71c1185043502d8987fa4a1747",
+          "generalization": {
+            "generalization_rate": 1.0,
+            "over_specialization_rate": 0.0,
+            "passed": 1,
+            "samples": [
+              {
+                "error": null,
+                "output_matches": true,
+                "passed": true,
+                "sample_id": "variant_c4e3bcf1f7601885bacb474a",
+                "schema_valid": true,
+                "status": "fast_result"
+              }
+            ],
+            "total": 1
+          },
+          "historical_regression_rate": 1.0,
+          "historical_samples": 1,
+          "new_replay_rate": 0.0,
+          "new_samples": 1,
+          "policy": {
+            "max_deopt_rate": 0.2,
+            "min_health_samples": 20,
+            "schema_version": 1
+          },
+          "recompilation": "full: every historical and new trace recompiled into a fresh candidate; no prior IR or hot patch retained",
+          "rejections": [
+            "One or more traces did not replay exactly.",
+            "All new samples must pass."
+          ],
+          "schema_version": 1,
+          "skill_id": "repo_ci_compliance",
+          "status": "rejected"
+        },
+        "activation_error": "Error: Evolution regression or capability gates failed; activation is denied."
+      },
+      "activation": {
+        "activation_scope": "persistent audited native template registry shared by CLI and MCP",
+        "note": "Activation, execution health and quarantine are persisted in the selected data directory.",
+        "skill_id": "repo_ci_compliance",
+        "status": "active",
+        "version": 2
+      },
+      "quarantine": {
+        "automatic": true,
+        "before": [
+          {
+            "deopt_rate": 0.0,
+            "deopts": 0,
+            "executions": 0,
+            "max_deopt_rate": 0.2,
+            "min_samples": 20,
+            "skill_id": "repo_ci_compliance",
+            "state": "active",
+            "version": 2
+          }
+        ],
+        "after": [
+          {
+            "deopt_rate": 0.25,
+            "deopts": 5,
+            "executions": 20,
+            "max_deopt_rate": 0.2,
+            "min_samples": 20,
+            "skill_id": "repo_ci_compliance",
+            "state": "quarantined",
+            "version": 2
+          }
+        ],
+        "mcp_quarantine": {
+          "deopt_rate": 0.25,
+          "deopts": 5,
+          "executions": 20,
+          "max_deopt_rate": 0.2,
+          "min_samples": 20,
+          "skill_id": "repo_ci_compliance",
+          "state": "quarantined",
+          "version": 2
+        },
+        "seed_version": 1,
+        "injected_statuses": [
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fast_result",
+          "fallback_required",
+          "fallback_required",
+          "fallback_required",
+          "fallback_required",
+          "fallback_required"
+        ]
+      },
+      "passed": true
+    }
+  },
+  "human_approval_attested": false,
+  "mechanism_passed": true,
+  "held_out_evidence": "Offline disjoint fixtures with full native output and independent oracle validation."
+}

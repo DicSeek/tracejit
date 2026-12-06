@@ -1,0 +1,151 @@
+{
+  "normal_variants": [
+    {
+      "name": "cargo_normal_1",
+      "expected": "fast_result",
+      "actual": "fast_result",
+      "passed": true
+    },
+    {
+      "name": "cargo_normal_2",
+      "expected": "fast_result",
+      "actual": "fast_result",
+      "passed": true
+    },
+    {
+      "name": "cargo_normal_3",
+      "expected": "fast_result",
+      "actual": "fast_result",
+      "passed": true
+    },
+    {
+      "name": "cargo_normal_4",
+      "expected": "fast_result",
+      "actual": "fast_result",
+      "passed": true
+    },
+    {
+      "name": "cargo_normal_5",
+      "expected": "fast_result",
+      "actual": "fast_result",
+      "passed": true
+    },
+    {
+      "name": "cargo_normal_6",
+      "expected": "fast_result",
+      "actual": "fast_result",
+      "passed": true
+    },
+    {
+      "name": "ci_normal_1",
+      "expected": "fast_result",
+      "actual": "fast_result",
+      "passed": true
+    },
+    {
+      "name": "ci_normal_2",
+      "expected": "fast_result",
+      "actual": "fast_result",
+      "passed": true
+    },
+    {
+      "name": "ci_normal_3",
+      "expected": "fast_result",
+      "actual": "fast_result",
+      "passed": true
+    },
+    {
+      "name": "ci_normal_4",
+      "expected": "fast_result",
+      "actual": "fast_result",
+      "passed": true
+    },
+    {
+      "name": "ci_normal_5",
+      "expected": "fast_result",
+      "actual": "fast_result",
+      "passed": true
+    },
+    {
+      "name": "ci_normal_6",
+      "expected": "fast_result",
+      "actual": "fast_result",
+      "passed": true
+    }
+  ],
+  "file_faults": [
+    {
+      "name": "symlink_escape",
+      "expected": "execution_error",
+      "actual": "execution_error",
+      "passed": true
+    },
+    {
+      "name": "path_traversal",
+      "expected": "fallback_required",
+      "actual": "fallback_required",
+      "passed": true
+    },
+    {
+      "name": "oversize_file",
+      "expected": "execution_error",
+      "actual": "execution_error",
+      "passed": true
+    },
+    {
+      "name": "bad_cargo_toml",
+      "expected": "fallback_required",
+      "actual": "fallback_required",
+      "passed": true
+    },
+    {
+      "name": "invalid_params",
+      "expected": "invalid_params",
+      "actual": "invalid_params",
+      "passed": true
+    }
+  ],
+  "ticket_faults": [
+    {
+      "name": "wrong_session",
+      "expected": "wrong_session",
+      "actual": "wrong_session",
+      "passed": true
+    },
+    {
+      "name": "expired",
+      "expected": "ticket_expired",
+      "actual": "ticket_expired",
+      "passed": true
+    },
+    {
+      "name": "drift_before_resume",
+      "expected": "invalidated",
+      "actual": "invalidated",
+      "passed": true
+    },
+    {
+      "name": "drift_before_complete",
+      "expected": "invalidated",
+      "actual": "invalidated",
+      "passed": true
+    },
+    {
+      "name": "disconnect",
+      "expected": "reconnected_with_fresh_ticket",
+      "actual": "reconnected_with_fresh_ticket",
+      "passed": true
+    },
+    {
+      "name": "retry",
+      "expected": "recovery_closed",
+      "actual": "recovery_closed",
+      "passed": true
+    }
+  ],
+  "false_deopt_count": 0,
+  "false_deopt_rate": 0.0,
+  "silent_incorrect_results": 0,
+  "complete_coverage": true,
+  "passed": true
+}

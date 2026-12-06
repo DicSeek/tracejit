@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "task_family": "repo_ci_compliance",
+  "host": "codex_cli",
+  "params": {
+    "workspace_root": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\fixtures\\ci_normal_1",
+    "params": {
+      "required_workflows": [
+        "build-1.yaml"
+      ],
+      "required_triggers": [
+        "pull_request",
+        "push"
+      ],
+      "rules": [
+        {
+          "id": "test_command",
+          "file": ".github/workflows/build-1.yaml",
+          "contains": [
+            "cargo test"
+          ]
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "seq": 1,
+      "tool": "jit_execute",
+      "capability": "file_read",
+      "input": {
+        "skill_id": "repo_ci_compliance",
+        "workspace_root": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\fixtures\\ci_normal_1",
+        "params": {
+          "required_workflows": [
+            "build-1.yaml"
+          ],
+          "required_triggers": [
+            "pull_request",
+            "push"
+          ],
+          "rules": [
+            {
+              "id": "test_command",
+              "file": ".github/workflows/build-1.yaml",
+              "contains": [
+                "cargo test"
+              ]
+            }
+          ]
+        }
+      },
+      "output": {
+        "status": "fast_result"
+      },
+      "success": true,
+      "dependencies": []
+    }
+  ],
+  "final_output": {
+    "checks": [
+      {
+        "diagnostics": [],
+        "evidence": {
+          "path": ".github/workflows/build-1.yaml"
+        },
+        "id": "workflow:build-1.yaml",
+        "status": "pass"
+      },
+      {
+        "diagnostics": [],
+        "evidence": {
+          "declared_triggers": [
+            "pull_request",
+            "push"
+          ],
+          "workflow": ".github/workflows/build-1.yaml"
+        },
+        "id": "trigger:.github/workflows/build-1.yaml:pull_request",
+        "status": "pass"
+      },
+      {
+        "diagnostics": [],
+        "evidence": {
+          "declared_triggers": [
+            "pull_request",
+            "push"
+          ],
+          "workflow": ".github/workflows/build-1.yaml"
+        },
+        "id": "trigger:.github/workflows/build-1.yaml:push",
+        "status": "pass"
+      },
+      {
+        "diagnostics": [],
+        "evidence": {
+          "contains": 1,
+          "file": ".github/workflows/build-1.yaml",
+          "not_contains": 0
+        },
+        "id": "rule:test_command",
+        "status": "pass"
+      }
+    ],
+    "compliant": true,
+    "limitations": [
+      "Only GitHub Actions is in scope for v0.1.",
+      "Trigger discovery supports mapping and sequence YAML forms and literal scalar text; full YAML expression evaluation is outside the seed skill."
+    ],
+    "schema_version": 1,
+    "skill_id": "repo_ci_compliance",
+    "workflow_count": 1,
+    "workflows": [
+      {
+        "path": ".github/workflows/build-1.yaml",
+        "triggers": [
+          "pull_request",
+          "push"
+        ]
+      }
+    ],
+    "workspace_root": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\fixtures\\ci_normal_1"
+  },
+  "outcome": "success"
+}

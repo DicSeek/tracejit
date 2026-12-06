@@ -13,27 +13,30 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def _run_tracejit(skill: str, workspace_root: pathlib.Path, params: dict) -> dict:
-    proc = subprocess.run(
-        [
-            "cargo",
-            "run",
-            "--quiet",
-            "--bin",
-            "tracejit",
-            "--",
-            "run",
-            "--skill",
-            skill,
-            "--workspace-root",
-            str(workspace_root),
-            "--params",
-            json.dumps(params),
-        ],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
+    with tempfile.TemporaryDirectory(prefix="tracejit-oracle-") as data_dir:
+        proc = subprocess.run(
+            [
+                "cargo",
+                "run",
+                "--quiet",
+                "--bin",
+                "tracejit",
+                "--",
+                "--data-dir",
+                data_dir,
+                "run",
+                "--skill",
+                skill,
+                "--workspace-root",
+                str(workspace_root),
+                "--params",
+                json.dumps(params),
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            encoding="utf-8",
+            check=True,
+        )
     envelope = json.loads(proc.stdout)
     assert envelope["status"] == "fast_result", envelope
     return envelope["result"]

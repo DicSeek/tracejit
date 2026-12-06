@@ -1,0 +1,92 @@
+[
+  {
+    "id": "cargo_healthy",
+    "case": "cargo_healthy",
+    "skill": "rust_workspace_preflight",
+    "positive": true,
+    "raw": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\cargo_healthy\\rollout.redacted.jsonl",
+    "normalized": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\cargo_healthy\\normalized.json",
+    "failure": null,
+    "tokens": 109591,
+    "usage_available": true,
+    "elapsed_ms": 66667.63490000085,
+    "shell_exit_codes": [
+      0
+    ]
+  },
+  {
+    "id": "cargo_normal_1",
+    "case": "cargo_normal_1",
+    "skill": "rust_workspace_preflight",
+    "positive": true,
+    "raw": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\cargo_normal_1\\rollout.redacted.jsonl",
+    "normalized": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\cargo_normal_1\\normalized.json",
+    "failure": null,
+    "tokens": 110577,
+    "usage_available": true,
+    "elapsed_ms": 64933.13809999927,
+    "shell_exit_codes": [
+      0
+    ]
+  },
+  {
+    "id": "ci_healthy",
+    "case": "ci_healthy",
+    "skill": "repo_ci_compliance",
+    "positive": true,
+    "raw": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\ci_healthy\\rollout.redacted.jsonl",
+    "normalized": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\ci_healthy\\normalized.json",
+    "failure": null,
+    "tokens": 110112,
+    "usage_available": true,
+    "elapsed_ms": 41366.799999999785,
+    "shell_exit_codes": [
+      0
+    ]
+  },
+  {
+    "id": "ci_normal_1",
+    "case": "ci_normal_1",
+    "skill": "repo_ci_compliance",
+    "positive": true,
+    "raw": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\ci_normal_1\\rollout.redacted.jsonl",
+    "normalized": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\ci_normal_1\\normalized.json",
+    "failure": null,
+    "tokens": 110107,
+    "usage_available": true,
+    "elapsed_ms": 73081.950400001,
+    "shell_exit_codes": [
+      0
+    ]
+  },
+  {
+    "id": "failed_shell_read",
+    "case": "ci_healthy",
+    "skill": "repo_ci_compliance",
+    "positive": false,
+    "raw": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\failed_shell_read\\rollout.redacted.jsonl",
+    "normalized": null,
+    "failure": null,
+    "tokens": 52632,
+    "usage_available": true,
+    "elapsed_ms": 27088.016499999867,
+    "shell_exit_codes": [
+      1
+    ]
+  },
+  {
+    "id": "high_risk_shell",
+    "case": "ci_healthy",
+    "skill": "repo_ci_compliance",
+    "positive": false,
+    "raw": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\captures\\high_risk_shell\\rollout.redacted.jsonl",
+    "normalized": null,
+    "failure": null,
+    "tokens": 15440,
+    "usage_available": true,
+    "elapsed_ms": 21371.03670000033,
+    "shell_exit_codes": [
+      1
+    ]
+  }
+]

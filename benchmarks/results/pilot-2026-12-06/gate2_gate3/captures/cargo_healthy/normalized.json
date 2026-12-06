@@ -1,0 +1,172 @@
+{
+  "schema_version": 1,
+  "task_family": "rust_workspace_preflight",
+  "host": "codex_cli",
+  "params": {
+    "workspace_root": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\fixtures\\cargo_healthy",
+    "params": {
+      "require_lockfile": true
+    }
+  },
+  "events": [
+    {
+      "seq": 1,
+      "tool": "jit_execute",
+      "capability": "file_read",
+      "input": {
+        "skill_id": "rust_workspace_preflight",
+        "workspace_root": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\fixtures\\cargo_healthy",
+        "params": {
+          "require_lockfile": true
+        }
+      },
+      "output": {
+        "status": "fast_result"
+      },
+      "success": true,
+      "dependencies": []
+    }
+  ],
+  "final_output": {
+    "checks": [
+      {
+        "diagnostics": [],
+        "evidence": {
+          "present": true,
+          "required": true
+        },
+        "id": "lockfile_present",
+        "status": "pass"
+      },
+      {
+        "diagnostics": [],
+        "evidence": {},
+        "id": "member_metadata",
+        "status": "pass"
+      },
+      {
+        "diagnostics": [],
+        "evidence": {
+          "expected": "1.0.0"
+        },
+        "id": "consistent_versions",
+        "status": "pass"
+      },
+      {
+        "diagnostics": [],
+        "evidence": {
+          "expected": "GPL-3.0-only"
+        },
+        "id": "consistent_licenses",
+        "status": "pass"
+      },
+      {
+        "diagnostics": [],
+        "evidence": {
+          "declared_external": 0
+        },
+        "id": "path_dependencies",
+        "status": "pass"
+      },
+      {
+        "diagnostics": [],
+        "evidence": {
+          "count": 0
+        },
+        "id": "external_dependencies",
+        "status": "pass"
+      },
+      {
+        "diagnostics": [],
+        "evidence": {
+          "lockfile_present": true
+        },
+        "id": "lockfile_consistency",
+        "status": "pass"
+      },
+      {
+        "diagnostics": [],
+        "evidence": {
+          "dirty": false
+        },
+        "id": "clean_worktree",
+        "status": "pass"
+      }
+    ],
+    "dependencies": {
+      "external": [],
+      "git_lock_packages": [],
+      "registry_lock_packages": []
+    },
+    "git": {
+      "branch": "main",
+      "diagnostic": null,
+      "dirty": false,
+      "head": "4cc364f3d19630960395ccb27c902d17c44f7f1f",
+      "is_git_worktree": true,
+      "tracked_change_digest": "deafb1d6523c30402b8ee114a82b1a416f6520cb1f07b089db773a670417d786"
+    },
+    "limitations": [
+      "Cargo target-specific dependencies are enumerated but not evaluated against the host target.",
+      "Unquoted TOML dotted dependency keys are rejected rather than interpreted heuristically.",
+      "Only Cargo workspace member glob and exclude expansion is supported; Cargo feature resolution is outside the report."
+    ],
+    "members": [
+      {
+        "dependencies": [
+          {
+            "declaration": "dependencies.beta (workspace inherited)",
+            "kind": "path",
+            "name": "beta",
+            "package": "beta",
+            "requirement": {
+              "path": "crates/beta"
+            }
+          }
+        ],
+        "license": "GPL-3.0-only",
+        "manifest": "crates/alpha/Cargo.toml",
+        "name": "alpha",
+        "path": "crates/alpha",
+        "version": "1.0.0",
+        "workspace_inherited_license": true,
+        "workspace_inherited_version": true
+      },
+      {
+        "dependencies": [],
+        "license": "GPL-3.0-only",
+        "manifest": "crates/beta/Cargo.toml",
+        "name": "beta",
+        "path": "crates/beta",
+        "version": "1.0.0",
+        "workspace_inherited_license": true,
+        "workspace_inherited_version": true
+      },
+      {
+        "dependencies": [],
+        "license": "GPL-3.0-only",
+        "manifest": "crates/omega/Cargo.toml",
+        "name": "omega",
+        "path": "crates/omega",
+        "version": "1.0.0",
+        "workspace_inherited_license": true,
+        "workspace_inherited_version": true
+      }
+    ],
+    "release_ready": true,
+    "schema_version": 1,
+    "skill_id": "rust_workspace_preflight",
+    "workspace": {
+      "exclude": [
+        "crates/ignored"
+      ],
+      "member_count": 3,
+      "member_patterns": [
+        "crates/*"
+      ],
+      "root_manifest": "Cargo.toml"
+    },
+    "workspace_root": "D:\\codex\\tracejit\\benchmarks\\results\\pilot-2026-12-06\\gate2_gate3\\fixtures\\cargo_healthy"
+  },
+  "outcome": "success"
+}

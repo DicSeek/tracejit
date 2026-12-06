@@ -8,6 +8,20 @@ native-template replay and explicit candidate approval. It does **not** compile
 arbitrary Agent sessions, execute shell commands, mutate
 workspaces, or prove the correctness of a host's recovery response.
 
+## P2 experiment archive
+
+The December 2026 Codex pilot is archived for release review. Each applicable
+case and arm has `N=5` runs (2 cold, 3 warm). The archive contains 110 Gate 1
+samples, including 6 failures, and 6 real Codex rollouts for Gate 2/3.
+
+- Environment, reproduction commands, and failure cases are in the
+  [experiment report](docs/EXPERIMENTS_AND_FAILURES.md).
+- Per-case distributions and amortized costs are in the
+  [pilot summary](benchmarks/results/pilot-2026-12-06/summary.md).
+- Run `python -B benchmarks/demo.py` with Git, Python 3.11+, and the locked
+  release binary to exercise the runtime and lifecycle offline.
+  [Demo source](benchmarks/demo.py)
+
 ## Build and run
 
 Requires Rust 1.95 or newer. Windows and Unix are supported. SQLite is bundled.
@@ -113,22 +127,31 @@ Protocol errors have stable `code` values in `structuredContent`.
 - Recovery detects recorded reads/globs and tracked Git status, not arbitrary
   changes or a host write performed after revalidation. TOCTOU remains.
 - Existing tickets should be settled or abandoned before rotating HMAC keys.
-- Gate 1 latency and token improvements are hypotheses, not measured claims.
-  Gate 2 is an implementation, not a measured experimental pass. See
-  `benchmarks/PROTOCOL.md`, `benchmarks/GATE2_PROTOCOL.md` and
-  `benchmarks/GATE3_PROTOCOL.md` before evaluation.
+- Gate 1 is recorded as `pilot_insufficient_n` against the formal `N=20`
+  protocol. Its Guard suite passed, with 0 false Deopts across 12 normal
+  variants and 0 silent incorrect results across 11 fault injections.
+- Gates 2 and 3 are recorded as `failed`. Both audited templates exercised
+  normalized replay and evolution. Gate 2 corpus labels and the Gate 2/3
+  approval records lack human attestation.
+- The pilot supports keeping the guarded runtime and deterministic read-only
+  skills. Fast-path token savings on small workspaces remain unproven, and
+  multi-turn checkpoint recovery had negative net token savings in this pilot.
 
 ## Development
 
 ```powershell
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace --locked
+cargo build --release -p tracejit --locked
+python -B benchmarks/check_licenses.py
+python -B -m unittest discover -s benchmarks -p "test_*.py" -v
 ```
 
 See `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, and `docs/CARGO_SUPPORT.md` for
 the precise contracts. The final engineering specification remains in
 `tracejit-final-engineering-spec.md`.
 
-Licensed under GNU GPL v3 only (`GPL-3.0-only`); see `LICENSE`.
+Licensed under GNU GPL v3 only (`GPL-3.0-only`). See the
+[project license](LICENSE) and [third-party license audit](docs/THIRD_PARTY_LICENSES.md).
 

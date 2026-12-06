@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "candidate_id": "cand_9d8005ffe5ab05542adf24c2",
+  "decision": "approved",
+  "reviewer": "Offline benchmark fixture",
+  "rationale": "Exercise the approval checks in a dedicated benchmark data directory."
+}

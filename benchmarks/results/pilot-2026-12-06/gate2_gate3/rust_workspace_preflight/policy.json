@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "max_deopt_rate": 0.2,
+  "min_health_samples": 20
+}
