@@ -318,7 +318,7 @@ fn path_traversal_and_symlinked_workflow_are_not_read() {
                 REPO_CI_COMPLIANCE,
                 json!({"required_workflows": [], "required_triggers": [], "rules": []})
             ),
-            ExecuteResult::FallbackRequired { .. }
+            ExecuteResult::ExecutionError { code, .. } if code == "native_operator_failed"
         ));
     }
 }
