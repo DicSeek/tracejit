@@ -479,7 +479,7 @@ fn output_success(output: &Value) -> bool {
         .or_else(|| output.get("returncode"))
         .or_else(|| output.get("status_code"))
         .and_then(Value::as_i64);
-    !exit_code.is_some_and(|code| code != 0)
+    exit_code.is_none_or(|code| code == 0)
 }
 
 fn capability_for(tool: &str, input: &Value) -> Capability {
