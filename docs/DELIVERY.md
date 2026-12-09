@@ -33,7 +33,7 @@
 | 正常、异常、超时、断连、重试和权限测试 | [`skills.rs`][vmtests]、[`recovery.rs`][recovery]、[`private_fs.rs`][privatefs]、[`run_guard_suite.py`][guardscript]、[`test_harness.py`][pyharness]、[超时样本][timeout] | 复核正常与业务异常输入、失效与超时后的重试、断连重连、越权路径及 ACL 测试；对照归档故障记录和真实运行超时行 | 达标 |
 | 快路径、恢复路径和 Guard 质量的原始结果 | [`samples.jsonl`][samples]、[`guard_report.json`][guard]、[`summary.json`][summary] | 从样本的状态、Oracle 与耗时字段复核快路径和恢复结果，从 Guard 报告复核误 Deopt 和静默错误；运行成本汇总脚本重算 | 达标，原始证据齐备 |
 | 安全边界、已知限制、失败案例与适用任务说明 | [`SECURITY.md`][security]、[`CARGO_SUPPORT.md`][support]、[`EXPERIMENTS_AND_FAILURES.md`][failures]、[`README.md`][readme] | 核对文件能力、会话绑定、存储权限、Cargo 子集及失败案例的记录和证据索引 | 达标 |
-| 可复现 Benchmark、架构文档和演示 | [`benchmarks/README.md`][benchreadme]、[`ARCHITECTURE.md`][architecture]、[`oracle.py`][oracle]、[`demo.py`][demo] | 构建锁定二进制后运行零网络演示，使用独立输出目录复现 Guard 和历史汇总，按冻结协议采集真实运行 | 达标 |
+| 可复现 Benchmark、架构文档和演示 | [`research/benchmarks/README.md`][benchreadme]、[`ARCHITECTURE.md`][architecture]、[`oracle.py`][oracle]、[`demo.py`][demo] | 构建锁定二进制后运行零网络演示，使用独立输出目录复现 Guard 和历史汇总，按冻结协议采集真实运行 | 达标 |
 | `GPL-3.0-only` 许可文件及依赖许可检查 | [`LICENSE`][license]、[`Cargo.toml`][cargo]、[`Cargo.lock`][lock]、[`THIRD_PARTY_LICENSES.md`][thirdparty]、[`check_licenses.py`][licensecheck] | 核对许可正文规范化摘要、Workspace 声明和锁定清单，逐包验证兼容许可路径与许可证表达式分布 | 达标 |
 
 ## 3. 系统架构与交付资产
@@ -53,7 +53,7 @@ Workspace 的六个成员以根 [`Cargo.toml`][cargo] 为准。构建要求 Rust
 | --- | --- |
 | Benchmark 定义与对照 | [`schema.json`][schema] 定义样本格式，[`case_builders.py`][cases] 生成固定案例，[`baseline_b.py`][baselineb] 提供人工等效基线，[`oracle.py`][oracle] 独立校验任务结论 |
 | 采集、测量与汇总 | [`run_gate1.py`][run1]、[`run_guard_suite.py`][guardscript] 和 [`run_gate2_gate3.py`][run23] 采集与评分，[`mcp_timing_proxy.py`][proxy] 记录 MCP 往返，[`compute_cost_model.py`][cost] 汇总门禁和摊销 |
-| 实验归档与离线演示 | [`benchmarks/results/pilot-2026-12-06/`](../benchmarks/results/pilot-2026-12-06/) 保存协议快照、样本、脱敏 rollout、扫描和回放证据。[`demo.py`][demo] 使用可丢弃本地夹具演示运行时和编译与演化机制 |
+| 实验归档与离线演示 | [`benchmarks/results/pilot-2026-12-06/`](https://github.com/DicSeek/tracejit/tree/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/) 保存协议快照、样本、脱敏 rollout、扫描和回放证据。[`demo.py`][demo] 使用可丢弃本地夹具演示运行时和编译与演化机制 |
 | 文档、配置与合规 | [`README.md`][readme]、[`ARCHITECTURE.md`][architecture]、[`SECURITY.md`][security]、[`CARGO_SUPPORT.md`][support]、[`EXPERIMENTS_AND_FAILURES.md`][failures]、[`codex-mcp.toml`][mcpconfig]、[CI 工作流][ci]及许可审计 |
 
 ## 4. 核心功能、安全模型与支持边界
@@ -194,7 +194,7 @@ VM 以 `cap-std` 工作区目录句柄实施相对 UTF-8 路径访问、有限�
 | 3. Cargo 业务失败的宿主误判 | Baseline A `0/5`，System `5/5`。A 将缺失许可证写为 `null` 并误判 `lockfile_consistency`；两次还误判 `path_dependencies`。原生报告正确保留业务失败。见原始样本第 [16][sample16]、[38][sample38]、[62][sample62]、[88][sample88]、[104][sample104] 行及 [`oracle.py`][oracle] |
 | 4. 无检查点恢复实验超时 | `cargo_late_deopt/recovery_no_checkpoint/warm` 的 rep `2` 达宿主 `300` 秒超时，墙钟 `300,031.268 ms`，中间已签发 ticket，最终无 Oracle 结果、用量缺失。仅凭 stderr 尾部无法确定原因。见 [第 110 行][timeout] |
 | 5. 轻量 CI 与多轮恢复的负 Token 收益 | `ci_healthy` 耗时降 `28.2%`，Token 降幅 `-52.3%`；检查点恢复 Token 和耗时降幅均为 `-45.3%`。见 [`summary.json`][summary] 及 [实验报告][failures] |
-| 6. 真实 shell 轨迹保守拒编 | 普通及失败的 shell 读取归类 `ProcessExec`，高风险形态归类 `FileWrite`，失败退出码为 `1`，高风险步骤保留。未分类任务族原始轨迹编译退出码为 `1`。见 [`gate2_report.json`][gate2]、[脱敏扫描产物](../benchmarks/results/pilot-2026-12-06/gate2_gate3/scan/) |
+| 6. 真实 shell 轨迹保守拒编 | 普通及失败的 shell 读取归类 `ProcessExec`，高风险形态归类 `FileWrite`，失败退出码为 `1`，高风险步骤保留。未分类任务族原始轨迹编译退出码为 `1`。见 [`gate2_report.json`][gate2]、[脱敏扫描产物](https://github.com/DicSeek/tracejit/tree/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/gate2_gate3/scan/) |
 | 7. Guard 与演化故障注入 | 越界、符号链接、大文件、坏 TOML、坏参数、错会话、过期、依赖漂移、断连和重试均命中预期。Gate 3 错误记录、能力扩张、回归失败均拒绝激活，两族 v2 均按策略隔离。见 [`guard_report.json`][guard]、[`gate3_report.json`][gate3] |
 
 ### 6.6 Pivot 决策
@@ -237,15 +237,15 @@ VM 以 `cap-std` 工作区目录句柄实施相对 UTF-8 路径访问、有限�
 
 ### 8.1 构建与本地检查
 
-从仓库根目录运行。准备 Git、Rust `1.95` 或更新版本及其 `rustfmt`、`clippy` 组件，以及 Python `3.11+`。Python harness 默认查找 `target/release/tracejit.exe`（Windows）或 `target/release/tracejit`（Unix）。见 [`README.md`][readme]、[`benchmarks/README.md`][benchreadme] 和 [`harness_common.py`][harness]。
+从仓库根目录运行。准备 Git、Rust `1.95` 或更新版本及其 `rustfmt`、`clippy` 组件，以及 Python `3.11+`。Python harness 默认查找 `target/release/tracejit.exe`（Windows）或 `target/release/tracejit`（Unix）。见 [`README.md`][readme]、[`research/benchmarks/README.md`][benchreadme] 和 [`harness_common.py`][harness]。
 
 ```powershell
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --locked
-cargo build --release -p tracejit --locked
-python -B benchmarks/check_licenses.py
-python -B -m unittest discover -s benchmarks -p "test_*.py" -v
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+cargo build --release -p tracejit --features experimental --locked
+python -B research/benchmarks/check_licenses.py
+python -B -m unittest discover -s research/benchmarks -p "test_*.py" -v
 ```
 
 Windows PowerShell 本地运行示例。`--%` 保留传给原生程序的 JSON 引号，`TRACEJIT_DATA_DIR` 为本次终端选用独立状态目录。
@@ -261,10 +261,10 @@ $env:TRACEJIT_DATA_DIR = $previousTracejitDataDir
 
 ### 8.2 零网络演示及 Codex MCP 配置
 
-依赖已缓存时可用 `cargo build --release -p tracejit --locked --offline` 离线构建。构建后单命令演示使用临时 Git 夹具和本地 stdio 服务。输出包含业务通过及失败的 `fast_result`、Oracle 核验、ticket 结算与漂移判废、shell 拒编、模板审批、演化激活与隔离，来源标记为 `offline fixtures`。见 [`demo.py`][demo]。
+依赖已缓存时可用 `cargo build --release -p tracejit --features experimental --locked --offline` 离线构建。构建后单命令演示使用临时 Git 夹具和本地 stdio 服务。输出包含业务通过及失败的 `fast_result`、Oracle 核验、ticket 结算与漂移判废、shell 拒编、模板审批、演化激活与隔离，来源标记为 `offline fixtures`。见 [`demo.py`][demo]。
 
 ```powershell
-python -B benchmarks/demo.py
+python -B research/benchmarks/demo.py
 ```
 
 按 [`docs/codex-mcp.toml`][mcpconfig] 将下列配置合并到 Codex CLI 的 `.codex/config.toml`。示例使用已构建的 release 二进制；数据目录请替换为本机当前用户有权限访问的绝对路径。每个 Codex 会话启动新的 MCP 服务进程，CLI 与 MCP 要共享激活和健康状态时配置相同数据目录。
@@ -277,14 +277,14 @@ args = ['--data-dir', 'C:\Users\YourName\AppData\Local\tracejit', 'serve']
 
 ### 8.3 归档重算与许可审计
 
-下面复核 Guard、归档成本结果和完整许可 JSON。Guard 的符号链接用例需要本机创建符号链接的权限。历史重算读取归档，结果写到新的临时目录。许可检查调用 `cargo metadata --format-version 1 --locked`，`CARGO_NET_OFFLINE=true` 时要求依赖已缓存。见 [`run_guard_suite.py`][guardscript]、[`compute_cost_model.py`][cost]、[`check_licenses.py`][licensecheck]。
+下面复核 Guard、归档成本结果和完整许可 JSON。Guard 的符号链接用例需要本机创建符号链接的权限。历史重算读取 `research-pilot-2026-12` 独立工作副本中的归档，结果写到新的临时目录。许可检查调用 `cargo metadata --format-version 1 --all-features --locked`，`CARGO_NET_OFFLINE=true` 时要求依赖已缓存。见 [`run_guard_suite.py`][guardscript]、[`compute_cost_model.py`][cost]、[`check_licenses.py`][licensecheck]。
 
 ```powershell
 $offline = Join-Path ([IO.Path]::GetTempPath()) ("tracejit-offline-" + [guid]::NewGuid().ToString("N"))
-$archive = Join-Path (Get-Location).Path "benchmarks/results/pilot-2026-12-06"
-python -B benchmarks/run_guard_suite.py --output-dir (Join-Path $offline "guard")
-python -B benchmarks/compute_cost_model.py --input-dir $archive --output-dir (Join-Path $offline "summary") --n 20
-python -B benchmarks/check_licenses.py --json
+$archive = "<pilot-tag-checkout>/benchmarks/results/pilot-2026-12-06"
+python -B research/benchmarks/run_guard_suite.py --output-dir (Join-Path $offline "guard")
+python -B research/benchmarks/compute_cost_model.py --input-dir $archive --output-dir (Join-Path $offline "summary") --n 20
+python -B research/benchmarks/check_licenses.py --json
 ```
 
 ### 8.4 真实 Gate 实验复跑
@@ -378,27 +378,27 @@ python -B benchmarks/compute_cost_model.py --input-dir $gate1 --output-dir $gate
 [support]: CARGO_SUPPORT.md
 [failures]: EXPERIMENTS_AND_FAILURES.md
 [thirdparty]: THIRD_PARTY_LICENSES.md
-[mcpconfig]: codex-mcp.toml
+[mcpconfig]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/docs/codex-mcp.toml
 [ci]: ../.github/workflows/ci.yml
-[benchreadme]: ../benchmarks/README.md
-[p1]: ../benchmarks/PROTOCOL.md
-[p2]: ../benchmarks/GATE2_PROTOCOL.md
-[p3]: ../benchmarks/GATE3_PROTOCOL.md
-[schema]: ../benchmarks/schema.json
-[cases]: ../benchmarks/case_builders.py
-[oracle]: ../benchmarks/oracle.py
-[baselineb]: ../benchmarks/baseline_b.py
-[run1]: ../benchmarks/run_gate1.py
-[run23]: ../benchmarks/run_gate2_gate3.py
-[guardscript]: ../benchmarks/run_guard_suite.py
-[proxy]: ../benchmarks/mcp_timing_proxy.py
-[cost]: ../benchmarks/compute_cost_model.py
-[harness]: ../benchmarks/harness_common.py
-[demo]: ../benchmarks/demo.py
-[licensecheck]: ../benchmarks/check_licenses.py
-[pyoracle]: ../benchmarks/test_oracle.py
-[pyharness]: ../benchmarks/test_harness.py
-[pylicenses]: ../benchmarks/test_check_licenses.py
+[benchreadme]: ../research/benchmarks/README.md
+[p1]: ../research/benchmarks/PROTOCOL.md
+[p2]: ../research/benchmarks/GATE2_PROTOCOL.md
+[p3]: ../research/benchmarks/GATE3_PROTOCOL.md
+[schema]: ../research/benchmarks/schema.json
+[cases]: ../research/benchmarks/case_builders.py
+[oracle]: ../research/benchmarks/oracle.py
+[baselineb]: ../research/benchmarks/baseline_b.py
+[run1]: ../research/benchmarks/run_gate1.py
+[run23]: ../research/benchmarks/run_gate2_gate3.py
+[guardscript]: ../research/benchmarks/run_guard_suite.py
+[proxy]: ../research/benchmarks/mcp_timing_proxy.py
+[cost]: ../research/benchmarks/compute_cost_model.py
+[harness]: ../research/benchmarks/harness_common.py
+[demo]: ../research/benchmarks/demo.py
+[licensecheck]: ../research/benchmarks/check_licenses.py
+[pyoracle]: ../research/benchmarks/test_oracle.py
+[pyharness]: ../research/benchmarks/test_harness.py
+[pylicenses]: ../research/benchmarks/test_check_licenses.py
 [privatefs]: ../crates/tracejit-core/src/private_fs.rs
 [vmtests]: ../crates/tracejit-vm/tests/skills.rs
 [recovery]: ../crates/tracejit-mcp/tests/recovery.rs
@@ -411,23 +411,23 @@ python -B benchmarks/compute_cost_model.py --input-dir $gate1 --output-dir $gate
 [evolutiontests]: ../crates/tracejit-compiler/tests/evolution.rs
 [clivault]: ../bins/tracejit/tests/cli_vault.rs
 [clilife]: ../bins/tracejit/tests/cli_lifecycle.rs
-[snapshot]: ../benchmarks/results/pilot-2026-12-06/protocol_snapshot.json
-[summary]: ../benchmarks/results/pilot-2026-12-06/summary.json
-[summarymd]: ../benchmarks/results/pilot-2026-12-06/summary.md
-[samples]: ../benchmarks/results/pilot-2026-12-06/samples.jsonl
-[guard]: ../benchmarks/results/pilot-2026-12-06/guard_report.json
-[gate2]: ../benchmarks/results/pilot-2026-12-06/gate2_report.json
-[gate3]: ../benchmarks/results/pilot-2026-12-06/gate3_report.json
-[gate23snapshot]: ../benchmarks/results/pilot-2026-12-06/gate2_gate3/gate2_gate3_protocol.json
-[captures]: ../benchmarks/results/pilot-2026-12-06/gate2_gate3/capture_manifest.json
-[capturedir]: ../benchmarks/results/pilot-2026-12-06/gate2_gate3/captures/
-[labels]: ../benchmarks/results/pilot-2026-12-06/gate2_gate3/labels.json
-[evaluation]: ../benchmarks/results/pilot-2026-12-06/gate2_gate3/evaluation_snapshot.json
-[cargomcp]: ../benchmarks/results/pilot-2026-12-06/gate2_gate3/captures/cargo_healthy/mcp.jsonl
-[cimcp]: ../benchmarks/results/pilot-2026-12-06/gate2_gate3/captures/ci_healthy/mcp.jsonl
-[sample16]: ../benchmarks/results/pilot-2026-12-06/samples.jsonl#L16
-[sample38]: ../benchmarks/results/pilot-2026-12-06/samples.jsonl#L38
-[sample62]: ../benchmarks/results/pilot-2026-12-06/samples.jsonl#L62
-[sample88]: ../benchmarks/results/pilot-2026-12-06/samples.jsonl#L88
-[sample104]: ../benchmarks/results/pilot-2026-12-06/samples.jsonl#L104
-[timeout]: ../benchmarks/results/pilot-2026-12-06/samples.jsonl#L110
+[snapshot]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/protocol_snapshot.json
+[summary]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/summary.json
+[summarymd]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/summary.md
+[samples]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/samples.jsonl
+[guard]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/guard_report.json
+[gate2]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/gate2_report.json
+[gate3]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/gate3_report.json
+[gate23snapshot]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/gate2_gate3/gate2_gate3_protocol.json
+[captures]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/gate2_gate3/capture_manifest.json
+[capturedir]: https://github.com/DicSeek/tracejit/tree/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/gate2_gate3/captures/
+[labels]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/gate2_gate3/labels.json
+[evaluation]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/gate2_gate3/evaluation_snapshot.json
+[cargomcp]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/gate2_gate3/captures/cargo_healthy/mcp.jsonl
+[cimcp]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/gate2_gate3/captures/ci_healthy/mcp.jsonl
+[sample16]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/samples.jsonl#L16
+[sample38]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/samples.jsonl#L38
+[sample62]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/samples.jsonl#L62
+[sample88]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/samples.jsonl#L88
+[sample104]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/samples.jsonl#L104
+[timeout]: https://github.com/DicSeek/tracejit/blob/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06/samples.jsonl#L110

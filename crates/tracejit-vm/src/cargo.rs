@@ -1,14 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
-use globset::{Glob, GlobSetBuilder};
 use semver::VersionReq;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracejit_core::{Checkpoint, CompletedStep, DeoptReason, GuardCategory};
 
 use crate::git::{self, GitState};
-use crate::reader::{ReadError, ReadOnlyFs};
+use crate::reader::{ReadError, ReadOnlyFs, has_glob_metacharacters};
 
 #[derive(Debug, Deserialize)]
 struct Manifest {
@@ -73,6 +72,7 @@ struct Dependency {
     package: String,
     source: DependencySource,
     declaration: String,
+    workspace_inherited: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +105,23 @@ pub enum PreflightOutcome {
 }
 
 pub fn run(root: &Path, root_display: String, params: &Value) -> Result<PreflightOutcome, String> {
+    run_inner(root, root_display, params, true)
+}
+
+pub(crate) fn run_for_check(
+    root: &Path,
+    root_display: String,
+    params: &Value,
+) -> Result<PreflightOutcome, String> {
+    run_inner(root, root_display, params, false)
+}
+
+fn run_inner(
+    root: &Path,
+    root_display: String,
+    params: &Value,
+    inspect_git: bool,
+) -> Result<PreflightOutcome, String> {
     let require_lockfile = params
         .get("require_lockfile")
         .and_then(Value::as_bool)
@@ -114,7 +131,11 @@ pub fn run(root: &Path, root_display: String, params: &Value) -> Result<Prefligh
     let mut fs = ReadOnlyFs::open(root).map_err(|error| error.to_string())?;
     let mut completed = Vec::new();
     let mut checkpoints = Vec::new();
-    let git = git::inspect(root).map_err(|diagnostic| internal_error(diagnostic, "git_state"))?;
+    let git = if inspect_git {
+        git::inspect(root).map_err(|diagnostic| internal_error(diagnostic, "git_state"))?
+    } else {
+        GitState::default()
+    };
     completed.push("git_state".to_string());
     checkpoints.push(CompletedStep {
         id: "git_state".into(),
@@ -168,18 +189,19 @@ pub fn run(root: &Path, root_display: String, params: &Value) -> Result<Prefligh
         reads: vec!["Cargo.toml".into()],
     });
 
-    let member_paths = match expand_members(workspace, &mut fs) {
-        Ok(paths) => paths,
-        Err(error) => {
-            return Ok(deopt(
-                "cargo.workspace",
-                &error.to_string(),
-                (root, &fs, &git, completed, checkpoints),
-                "Inspect workspace membership and manifest syntax with the host.",
-            ));
-        }
-    };
-    if member_paths.is_empty() && manifest.package.is_none() {
+    let mut member_paths =
+        match expand_members(root, workspace, manifest.package.is_some(), &mut fs) {
+            Ok(paths) => paths,
+            Err(diagnostic) => {
+                return Ok(deopt(
+                    "cargo.workspace",
+                    &diagnostic,
+                    (root, &fs, &git, completed, checkpoints),
+                    "Inspect workspace membership and manifest syntax with the host.",
+                ));
+            }
+        };
+    if member_paths.is_empty() {
         return Ok(deopt(
             "cargo.workspace",
             "Workspace membership expands to no packages; virtual manifest-only preflight is not supported in v0.1.",
@@ -187,14 +209,14 @@ pub fn run(root: &Path, root_display: String, params: &Value) -> Result<Prefligh
             "Inspect the empty or virtual workspace with the host.",
         ));
     }
-    let mut members = Vec::new();
-    for path in &member_paths {
-        let manifest_path = if path == "." {
-            "Cargo.toml".to_string()
-        } else {
-            format!("{path}/Cargo.toml")
-        };
-        let text = match fs.read(&manifest_path) {
+    let dependency_root = normalize_path(&std::path::absolute(root).map_err(|e| e.to_string())?);
+    let mut discovered = BTreeMap::new();
+    while let Some(path) = member_paths.pop_first() {
+        let manifest_path = member_manifest_path(&path);
+        let text = match fs
+            .ensure_directory(&path)
+            .and_then(|()| fs.read(&manifest_path))
+        {
             Ok(text) => text,
             Err(error) => {
                 return Ok(deopt(
@@ -216,6 +238,14 @@ pub fn run(root: &Path, root_display: String, params: &Value) -> Result<Prefligh
                 ));
             }
         };
+        if path != "." && member_manifest.workspace.is_some() {
+            return Ok(deopt(
+                "cargo.workspace",
+                &format!("{manifest_path} declares a second workspace root."),
+                (root, &fs, &git, completed, checkpoints),
+                "Inspect workspace membership with the host.",
+            ));
+        }
         if let Err(diagnostic) = validate_supported_tables(&member_manifest, false) {
             return Ok(deopt(
                 "cargo.semantics",
@@ -289,17 +319,30 @@ pub fn run(root: &Path, root_display: String, params: &Value) -> Result<Prefligh
                 ));
             }
         };
-        members.push(Member {
-            name,
-            path: path.clone(),
-            manifest: manifest_path,
-            version: version.unwrap_or_default(),
-            license: license.unwrap_or_default(),
-            workspace_inherited_version: version_inherited,
-            workspace_inherited_license: license_inherited,
-            declared_deps,
-        });
+        for dependency in &declared_deps {
+            if let Some(dependency_path) = dependency.workspace_path(&dependency_root, &path)
+                && dependency_path != path
+                && !discovered.contains_key(&dependency_path)
+                && !is_excluded(root, workspace, &member_manifest_path(&dependency_path))
+            {
+                member_paths.insert(dependency_path);
+            }
+        }
+        discovered.insert(
+            path.clone(),
+            Member {
+                name,
+                path,
+                manifest: manifest_path,
+                version: version.unwrap_or_default(),
+                license: license.unwrap_or_default(),
+                workspace_inherited_version: version_inherited,
+                workspace_inherited_license: license_inherited,
+                declared_deps,
+            },
+        );
     }
+    let members = discovered.values().collect::<Vec<_>>();
     checkpoints.push(CompletedStep {
         id: "member_manifests".into(),
         summary: json!({ "members": members.iter().map(|member| json!({"name": member.name, "path": member.path, "manifest": member.manifest})).collect::<Vec<_>>() }),
@@ -310,31 +353,31 @@ pub fn run(root: &Path, root_display: String, params: &Value) -> Result<Prefligh
         .iter()
         .map(|member| member.name.clone())
         .collect::<BTreeSet<_>>();
-    for member in &members {
+    for &member in &members {
         for dependency in &member.declared_deps {
             match &dependency.source {
-                DependencySource::Path { path } if !member_names.contains(&dependency.package) => {
-                    let joined = normalize_relative(&member.path, path);
-                    let manifest_path = format!("{joined}/Cargo.toml");
-                    if !joined.starts_with("..") {
-                        match fs.read(&manifest_path) {
+                DependencySource::Path { path } => {
+                    let Some(joined) = dependency.workspace_path(&dependency_root, &member.path)
+                    else {
+                        declared_external.push((
+                            member,
+                            dependency,
+                            json!({"status": "outside_workspace", "path": path}),
+                        ));
+                        continue;
+                    };
+                    let manifest_path = member_manifest_path(&joined);
+                    let local_member = discovered.get(&joined);
+                    let package_name = if let Some(local_member) = local_member {
+                        Some(local_member.name.clone())
+                    } else {
+                        match fs
+                            .ensure_directory(&joined)
+                            .and_then(|()| fs.read(&manifest_path))
+                        {
                             Ok(text) => match toml::from_str::<Manifest>(&text) {
                                 Ok(external_manifest) => {
-                                    let external_name = external_manifest
-                                        .package
-                                        .as_ref()
-                                        .and_then(|package| package.name.as_deref());
-                                    if external_name != Some(dependency.package.as_str()) {
-                                        return Ok(deopt(
-                                            "cargo.semantics",
-                                            &format!(
-                                                "Path dependency {} resolves to a different package at {manifest_path}.",
-                                                dependency.name
-                                            ),
-                                            (root, &fs, &git, completed, checkpoints),
-                                            "Review the path dependency package identity.",
-                                        ));
-                                    }
+                                    external_manifest.package.and_then(|package| package.name)
                                 }
                                 Err(error) => {
                                     return Ok(deopt(
@@ -364,19 +407,25 @@ pub fn run(root: &Path, root_display: String, params: &Value) -> Result<Prefligh
                                 ));
                             }
                         }
-                    } else {
+                    };
+                    if package_name.as_deref() != Some(dependency.package.as_str()) {
+                        return Ok(deopt(
+                            "cargo.semantics",
+                            &format!(
+                                "Path dependency {} resolves to a different package at {manifest_path}.",
+                                dependency.name
+                            ),
+                            (root, &fs, &git, completed, checkpoints),
+                            "Review the path dependency package identity.",
+                        ));
+                    }
+                    if local_member.is_none() {
                         declared_external.push((
                             member,
                             dependency,
-                            json!({"status": "outside_workspace", "path": path}),
+                            json!({"status": "present", "manifest": manifest_path}),
                         ));
-                        continue;
                     }
-                    declared_external.push((
-                        member,
-                        dependency,
-                        json!({"status": "present", "manifest": manifest_path}),
-                    ));
                 }
                 DependencySource::Git { url } => declared_external.push((
                     member,
@@ -455,6 +504,7 @@ pub fn run(root: &Path, root_display: String, params: &Value) -> Result<Prefligh
                         path: member.path.clone(),
                     },
                     declaration: "workspace member".into(),
+                    workspace_inherited: false,
                 },
             ) {
                 lock_diagnostics.push(format!(
@@ -726,53 +776,59 @@ fn dependency_json(dependency: &Dependency) -> Value {
 }
 
 fn expand_members(
+    root: &Path,
     workspace: &Workspace,
+    has_root_package: bool,
     fs: &mut ReadOnlyFs,
-) -> Result<BTreeSet<String>, ReadError> {
-    let mut builder = GlobSetBuilder::new();
-    for pattern in &workspace.members {
-        let pattern = pattern.trim_end_matches('/');
-        let manifest = if pattern == "." {
-            "Cargo.toml".into()
-        } else {
-            format!("{pattern}/Cargo.toml")
-        };
-        builder.add(Glob::new(&manifest).map_err(|_| ReadError::UnsafePath(pattern.into()))?);
+) -> Result<BTreeSet<String>, String> {
+    let mut paths = BTreeSet::new();
+    for entry in &workspace.members {
+        let pattern = entry
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect::<Vec<_>>()
+            .join("/");
+        if !has_glob_metacharacters(&pattern) {
+            paths.insert(if pattern.is_empty() {
+                ".".into()
+            } else {
+                pattern
+            });
+            continue;
+        }
+        let directories = fs
+            .glob_directories(&pattern, true)
+            .map_err(|error| error.to_string())?;
+        if directories.is_empty() {
+            return Err(format!(
+                "Workspace member pattern {entry:?} matches no directories."
+            ));
+        }
+        paths.extend(
+            directories
+                .into_iter()
+                .filter(|path| !is_excluded(root, workspace, &member_manifest_path(path))),
+        );
     }
-    let member_matcher = builder
-        .build()
-        .map_err(|_| ReadError::UnsafePath("workspace.members".into()))?;
-    let mut exclude_builder = GlobSetBuilder::new();
-    for pattern in &workspace.exclude {
-        let pattern = pattern.trim_end_matches('/');
-        let manifest = if pattern == "." {
-            "Cargo.toml".into()
-        } else {
-            format!("{pattern}/Cargo.toml")
-        };
-        exclude_builder
-            .add(Glob::new(&manifest).map_err(|_| ReadError::UnsafePath(pattern.into()))?);
+    if has_root_package {
+        // Cargo includes the root package regardless of the member lists.
+        paths.insert(".".into());
     }
-    let exclude_matcher = exclude_builder
-        .build()
-        .map_err(|_| ReadError::UnsafePath("workspace.exclude".into()))?;
-    let manifests = fs.glob(&["**/Cargo.toml".into()])?;
-    let paths = manifests
-        .into_iter()
-        .filter(|manifest| member_matcher.is_match(manifest) && !exclude_matcher.is_match(manifest))
-        .map(|manifest| {
-            manifest
-                .strip_suffix("/Cargo.toml")
-                .map_or(".".into(), |path| {
-                    if path.is_empty() {
-                        ".".into()
-                    } else {
-                        path.into()
-                    }
-                })
-        })
-        .collect();
     Ok(paths)
+}
+
+fn is_excluded(root: &Path, workspace: &Workspace, manifest: &str) -> bool {
+    let manifest = root.join(manifest);
+    let has_prefix = |entry: &String| manifest.starts_with(root.join(entry));
+    workspace.exclude.iter().any(has_prefix) && !workspace.members.iter().any(has_prefix)
+}
+
+fn member_manifest_path(path: &str) -> String {
+    if path == "." {
+        "Cargo.toml".into()
+    } else {
+        format!("{path}/Cargo.toml")
+    }
 }
 
 fn validate_supported_tables(manifest: &Manifest, root: bool) -> Result<(), String> {
@@ -886,6 +942,7 @@ fn parse_dependency_table(
                 ));
             }
             base.declaration = format!("{declaration}.{name} (workspace inherited)");
+            base.workspace_inherited = true;
             dependency = base;
         }
         result.push(dependency);
@@ -977,32 +1034,80 @@ fn parse_dependency(
         package,
         source,
         declaration: declaration.into(),
+        workspace_inherited: false,
     })
 }
 
-fn normalize_relative(member: &str, dependency: &str) -> String {
-    let mut parts = if member == "." {
-        vec![]
-    } else {
-        member.split('/').collect::<Vec<_>>()
-    };
-    let dependency = dependency.replace('\\', "/");
-    for part in dependency.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                if parts.pop().is_none() {
-                    parts.push("..");
-                }
+impl Dependency {
+    fn workspace_path(&self, root: &Path, member: &str) -> Option<String> {
+        let DependencySource::Path { path } = &self.source else {
+            return None;
+        };
+        let base = if self.workspace_inherited {
+            "."
+        } else {
+            member
+        };
+        let path = normalize_path(&root.join(base).join(path));
+        let relative = strip_workspace_prefix(root, &path)?.to_str()?;
+        Some(if relative.is_empty() {
+            ".".into()
+        } else {
+            relative.replace(std::path::MAIN_SEPARATOR, "/")
+        })
+    }
+}
+
+fn strip_workspace_prefix<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
+    if let Ok(relative) = path.strip_prefix(root) {
+        return Some(relative);
+    }
+    #[cfg(windows)]
+    {
+        // Windows declarations can spell the root with different casing.
+        // Confirm the root directory before accepting a differently cased prefix.
+        let root_folded = root.to_str()?.to_lowercase();
+        for ancestor in path.ancestors() {
+            if ancestor.to_str()?.to_lowercase() == root_folded
+                && ancestor
+                    .canonicalize()
+                    .is_ok_and(|directory| normalize_path(&directory) == root)
+            {
+                return path.strip_prefix(ancestor).ok();
             }
-            part => parts.push(part),
         }
     }
-    if parts.is_empty() {
-        ".".into()
-    } else {
-        parts.join("/")
+    None
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            // canonicalize() returns verbatim paths on Windows, but Cargo
+            // manifests can declare paths using the ordinary drive/UNC prefix.
+            #[cfg(windows)]
+            Component::Prefix(prefix) => match prefix.kind() {
+                std::path::Prefix::VerbatimDisk(drive) => {
+                    normalized.push(format!("{}:", char::from(drive)));
+                }
+                std::path::Prefix::VerbatimUNC(server, share) => {
+                    let mut unc = std::ffi::OsString::from(r"\\");
+                    unc.push(server);
+                    unc.push(r"\");
+                    unc.push(share);
+                    normalized.push(unc);
+                }
+                _ => normalized.push(prefix.as_os_str()),
+            },
+            _ => normalized.push(component),
+        }
     }
+    normalized
 }
 
 fn make_checkpoint(

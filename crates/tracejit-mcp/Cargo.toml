@@ -1,6 +1,6 @@
 [package]
 name = "tracejit-mcp"
-description = "stdio MCP tools, session-bound recovery tickets, and SQLite telemetry for tracejit"
+description = "Read-only repository checks over MCP stdio"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,20 +14,36 @@ categories.workspace = true
 [lints]
 workspace = true
 
+[features]
+experimental = [
+    "dep:cap-std",
+    "dep:hmac",
+    "dep:rand",
+    "dep:regex",
+    "dep:rusqlite",
+    "dep:sha2",
+    "dep:time",
+    "dep:toml",
+    "dep:tracejit-core",
+    "dep:zeroize",
+    "tracejit-core/experimental",
+    "tracejit-vm/experimental",
+]
+
 [dependencies]
-cap-std.workspace = true
-hmac.workspace = true
-rand.workspace = true
-regex.workspace = true
-rusqlite.workspace = true
+cap-std = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-time.workspace = true
-tracejit-core = { path = "../tracejit-core" }
+sha2 = { workspace = true, optional = true }
+time = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
+tracejit-core = { path = "../tracejit-core", optional = true }
 tracejit-vm = { path = "../tracejit-vm" }
-zeroize.workspace = true
-toml.workspace = true
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "tracejit"
-description = "Guarded read-only repository preflight CLI and MCP server for coding agents"
+description = "Deterministic, read-only Rust repository checks"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,14 +18,26 @@ workspace = true
 name = "tracejit"
 path = "src/main.rs"
 
+[features]
+experimental = [
+    "clap/env",
+    "dep:serde",
+    "dep:tracejit-core",
+    "dep:tracejit-compiler",
+    "dep:tracejit-ingest",
+    "tracejit-core/experimental",
+    "tracejit-mcp/experimental",
+    "tracejit-vm/experimental",
+]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-serde.workspace = true
+serde = { workspace = true, optional = true }
 serde_json.workspace = true
-tracejit-core = { path = "../../crates/tracejit-core" }
-tracejit-compiler = { path = "../../crates/tracejit-compiler" }
-tracejit-ingest = { path = "../../crates/tracejit-ingest" }
+tracejit-core = { path = "../../crates/tracejit-core", optional = true }
+tracejit-compiler = { path = "../../crates/tracejit-compiler", optional = true }
+tracejit-ingest = { path = "../../crates/tracejit-ingest", optional = true }
 tracejit-mcp = { path = "../../crates/tracejit-mcp" }
 tracejit-vm = { path = "../../crates/tracejit-vm" }
 

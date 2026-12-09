@@ -7,6 +7,12 @@ members = [
     "crates/tracejit-compiler",
     "bins/tracejit",
 ]
+default-members = [
+    "crates/tracejit-core",
+    "crates/tracejit-vm",
+    "crates/tracejit-mcp",
+    "bins/tracejit",
+]
 resolver = "3"
 
 [workspace.package]
@@ -27,8 +33,9 @@ all = "warn"
 aes-gcm = "0.10.3"
 anyhow = "1.0.102"
 cap-std = { version = "4.0.3", features = ["fs_utf8"] }
-clap = { version = "4.5.60", features = ["derive", "env"] }
+clap = { version = "4.5.60", features = ["derive"] }
 gix = { version = "0.91.0", default-features = false, features = ["status", "revision", "index", "dirwalk", "excludes", "sha1"] }
+glob = "0.3.4"
 globset = "0.4.19"
 hmac = "0.12.1"
 hkdf = "0.12.4"

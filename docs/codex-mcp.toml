@@ -1,7 +1,7 @@
 # Merge this entry into Codex CLI's config.toml after building the release binary.
-# Replace both placeholders with absolute paths.
+# Replace the command with the absolute path to the default release binary.
 # On Unix, use a command such as '/path/to/tracejit/target/release/tracejit'.
 [mcp_servers.tracejit]
 command = 'C:\path\to\tracejit\target\release\tracejit.exe'
-args = ['--data-dir', 'C:\path\to\tracejit-state', 'serve']
+args = ['serve']
 

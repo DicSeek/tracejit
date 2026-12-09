@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::reader::sha256;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GitState {
     pub is_git_worktree: bool,
     pub head: Option<String>,
@@ -29,13 +29,7 @@ pub fn inspect(root: &Path) -> Result<GitState, String> {
             });
         }
     };
-    let canonical_root = std::fs::canonicalize(root).ok();
-    let canonical_workdir = repository
-        .workdir()
-        .and_then(|dir| std::fs::canonicalize(dir).ok());
-    if canonical_workdir.is_none() || canonical_workdir != canonical_root {
-        return Err("The workspace root must be the root of its Git worktree; discovered a parent or nested Git repository.".into());
-    }
+    verify_workdir(root, &repository)?;
     let head = repository
         .head()
         .map_err(|error| format!("Unable to read Git HEAD: {error}"))?;
@@ -60,14 +54,7 @@ pub fn inspect(root: &Path) -> Result<GitState, String> {
             }
         }
     };
-    let changes = repository
-        .status(gix::progress::Discard)
-        .map_err(|error| format!("Unable to configure Git status: {error}"))?
-        .untracked_files(gix::status::UntrackedFiles::Files)
-        .into_iter(Vec::new())
-        .map_err(|error| format!("Unable to inspect Git worktree: {error}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| format!("Unable to read Git worktree status: {error}"))?;
+    let changes = worktree_changes(&repository)?;
     let dirty = !changes.is_empty();
     let mut status_paths = Vec::new();
     let mut tracked_paths = Vec::new();
@@ -109,6 +96,49 @@ pub fn inspect(root: &Path) -> Result<GitState, String> {
         tracked_change_digest,
         diagnostic: None,
     })
+}
+
+pub(crate) fn clean_worktree(root: &Path) -> Result<bool, String> {
+    // Git status can run configured clean filters, including within submodules.
+    let repository = gix::open_opts(root, gix::open::Options::isolated())
+        .map_err(|error| format!("Unable to open Git worktree: {error}"))?;
+    verify_workdir(root, &repository)?;
+    let config = repository.config_snapshot();
+    if config.plumbing().sections_by_name("filter").is_some() {
+        return Err(
+            "Git worktree status with repository-configured filters is unsupported.".into(),
+        );
+    }
+    if repository
+        .submodules()
+        .map_err(|error| format!("Unable to inspect Git submodules: {error}"))?
+        .is_some_and(|mut submodules| submodules.next().is_some())
+    {
+        return Err("Git worktree status with submodules is unsupported.".into());
+    }
+    Ok(worktree_changes(&repository)?.is_empty())
+}
+
+fn verify_workdir(root: &Path, repository: &gix::Repository) -> Result<(), String> {
+    let canonical_root = std::fs::canonicalize(root).ok();
+    let canonical_workdir = repository
+        .workdir()
+        .and_then(|dir| std::fs::canonicalize(dir).ok());
+    if canonical_workdir.is_none() || canonical_workdir != canonical_root {
+        return Err("The workspace root must be the root of its Git worktree; discovered a parent or nested Git repository.".into());
+    }
+    Ok(())
+}
+
+fn worktree_changes(repository: &gix::Repository) -> Result<Vec<gix::status::Item>, String> {
+    repository
+        .status(gix::progress::Discard)
+        .map_err(|error| format!("Unable to configure Git status: {error}"))?
+        .untracked_files(gix::status::UntrackedFiles::Files)
+        .into_iter(Vec::new())
+        .map_err(|error| format!("Unable to inspect Git worktree: {error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("Unable to read Git worktree status: {error}"))
 }
 
 pub fn summary(state: &GitState) -> Value {

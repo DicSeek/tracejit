@@ -1,12 +1,13 @@
 # Security and privacy
 
 VM file operations use `cap-std` directory handles with workspace-relative UTF-8
-paths, a 4 MiB per-file limit, bounded traversal and symlink rejection. The
-implementation is not a full OS sandbox and does not constrain arbitrary code
-outside its native operators. Stage 1 never invokes a shell or subprocess.
+paths, a 4 MiB per-file limit, bounded traversal and symlink rejection. Default
+`tracejit check` and `tracejit_check` use these native readers. The release
+preset reads Git state using repository-local Git configuration and refuses
+repositories with configured Git filters or submodules.
 
-`gix` discovers and verifies the Git worktree root separately. SQLite opens only
-the configured local data store. Private master keys are generated using the
+The experimental runtime uses `gix` to discover and verify the Git worktree root.
+SQLite opens the configured local data store. Private master keys are generated using the
 operating system CSPRNG, stored separately from the database, and protected by
 mode `0600` on Unix or a current-user-only DACL on Windows. The key directory is
 mode `0700` on Unix. Fingerprint HMAC and trace encryption keys use HKDF-SHA256

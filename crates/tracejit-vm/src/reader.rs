@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::Path;
 
 use cap_std::fs::Dir;
@@ -7,12 +8,22 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use sha2::{Digest, Sha256};
 use tracejit_core::EnvFingerprint;
 
+const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_DIRECTORY_DEPTH: usize = 32;
+pub(crate) const DIRECTORY_GLOB_PREFIX: &str = "dirs:";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
     #[error("file not found: {0}")]
     NotFound(String),
     #[error("path escapes the workspace or traverses a symbolic link: {0}")]
     UnsafePath(String),
+    #[error("invalid workspace member pattern {pattern:?}: {source}")]
+    InvalidGlob {
+        pattern: String,
+        #[source]
+        source: glob::PatternError,
+    },
     #[error("file is larger than the {1}-byte read limit: {0}")]
     TooLarge(String, u64),
     #[error("unable to read {path}: {source}")]
@@ -27,7 +38,6 @@ pub struct ReadOnlyFs {
     directory: Utf8Dir,
     read_set: BTreeMap<String, String>,
     bytes_read: u64,
-    max_file_bytes: u64,
 }
 
 impl ReadOnlyFs {
@@ -42,12 +52,15 @@ impl ReadOnlyFs {
             directory,
             read_set: BTreeMap::new(),
             bytes_read: 0,
-            max_file_bytes: 4 * 1024 * 1024,
         })
     }
 
     pub fn read(&mut self, path: &str) -> Result<String, ReadError> {
-        self.read_with_limit(path, self.max_file_bytes, true)
+        self.read_with_limit(path, MAX_FILE_BYTES, true)
+    }
+
+    pub(crate) fn read_untracked(&mut self, path: &str) -> Result<String, ReadError> {
+        self.read_with_limit(path, MAX_FILE_BYTES, false)
     }
 
     pub fn read_with_limit(
@@ -70,9 +83,12 @@ impl ReadOnlyFs {
         if metadata.len() > limit {
             return Err(ReadError::TooLarge(path.into(), limit));
         }
-        let contents = self
-            .directory
-            .read_to_string(path)
+        let mut contents = String::new();
+        self.directory
+            .open(path)
+            .map_err(|source| map_io(path, source))?
+            .take(limit.saturating_add(1))
+            .read_to_string(&mut contents)
             .map_err(|source| map_io(path, source))?;
         if contents.len() as u64 > limit {
             return Err(ReadError::TooLarge(path.into(), limit));
@@ -95,6 +111,121 @@ impl ReadOnlyFs {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(source) => Err(map_io(path, source)),
         }
+    }
+
+    pub(crate) fn ensure_directory(&self, path: &str) -> Result<(), ReadError> {
+        reject_path(path)?;
+        // Check each prefix so a member reached by a literal path or dependency
+        // has the same symlink boundary as a member reached by a glob.
+        for end in path
+            .match_indices('/')
+            .map(|(end, _)| end)
+            .chain(std::iter::once(path.len()))
+        {
+            let prefix = &path[..end];
+            if !self.is_directory(prefix)? {
+                return Err(ReadError::NotFound(prefix.into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn is_directory(&self, path: &str) -> Result<bool, ReadError> {
+        match self.directory.symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                Err(ReadError::UnsafePath(path.into()))
+            }
+            Ok(metadata) => Ok(metadata.is_dir()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(source) => Err(map_io(path, source)),
+        }
+    }
+
+    pub(crate) fn glob_directories(
+        &mut self,
+        pattern: &str,
+        record: bool,
+    ) -> Result<BTreeSet<String>, ReadError> {
+        reject_path(pattern)?;
+        let mut components = pattern
+            .split('/')
+            .map(glob::Pattern::new)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|source| ReadError::InvalidGlob {
+                pattern: pattern.into(),
+                source,
+            })?;
+        components.dedup_by(|left, right| left.as_str() == "**" && right.as_str() == "**");
+        let mut paths = BTreeSet::new();
+        let mut visited = BTreeSet::new();
+        self.match_directories(".", &components, 0, &mut visited, &mut paths)?;
+        if record {
+            self.record_glob(&[format!("{DIRECTORY_GLOB_PREFIX}{pattern}")], &paths);
+        }
+        Ok(paths)
+    }
+
+    fn match_directories(
+        &self,
+        prefix: &str,
+        components: &[glob::Pattern],
+        depth: usize,
+        visited: &mut BTreeSet<(String, usize)>,
+        paths: &mut BTreeSet<String>,
+    ) -> Result<(), ReadError> {
+        if depth > MAX_DIRECTORY_DEPTH {
+            return Err(ReadError::UnsafePath(format!(
+                "directory nesting exceeds {MAX_DIRECTORY_DEPTH} at {prefix}"
+            )));
+        }
+        if !visited.insert((prefix.into(), components.len())) {
+            return Ok(());
+        }
+        let Some((component, rest)) = components.split_first() else {
+            paths.insert(prefix.into());
+            return Ok(());
+        };
+        if !has_glob_metacharacters(component.as_str()) {
+            let path = child_path(prefix, component.as_str());
+            if self.is_directory(&path)? {
+                self.match_directories(&path, rest, depth + 1, visited, paths)?;
+            }
+            return Ok(());
+        }
+
+        let recursive = component.as_str() == "**";
+        if recursive && !rest.is_empty() {
+            self.match_directories(prefix, rest, depth, visited, paths)?;
+        }
+        let entries = self
+            .directory
+            .read_dir(prefix)
+            .map_err(|source| map_io(prefix, source))?;
+        for entry in entries {
+            let entry = entry.map_err(|source| map_io(prefix, source))?;
+            let name = entry.file_name().map_err(|source| map_io(prefix, source))?;
+            if !recursive && !component.matches(&name) {
+                continue;
+            }
+            let path = child_path(prefix, &name);
+            let file_type = entry.file_type().map_err(|source| map_io(&path, source))?;
+            if file_type.is_symlink() {
+                return Err(ReadError::UnsafePath(path));
+            }
+            if file_type.is_dir() {
+                if recursive && rest.is_empty() {
+                    paths.insert(path.clone());
+                }
+                self.match_directories(
+                    &path,
+                    if recursive { components } else { rest },
+                    depth + 1,
+                    visited,
+                    paths,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub fn glob(&mut self, patterns: &[String]) -> Result<BTreeSet<String>, ReadError> {
@@ -132,9 +263,9 @@ impl ReadOnlyFs {
         depth: usize,
         paths: &mut BTreeSet<String>,
     ) -> Result<(), ReadError> {
-        if depth > 32 {
+        if depth > MAX_DIRECTORY_DEPTH {
             return Err(ReadError::UnsafePath(format!(
-                "directory nesting exceeds 32 at {prefix}"
+                "directory nesting exceeds {MAX_DIRECTORY_DEPTH} at {prefix}"
             )));
         }
         if prefix != "." {
@@ -209,6 +340,18 @@ impl ReadOnlyFs {
                 .map(|(path, digest)| (path.trim_start_matches("glob:").into(), digest.clone()))
                 .collect(),
         }
+    }
+}
+
+pub(crate) fn has_glob_metacharacters(pattern: &str) -> bool {
+    pattern.contains(['*', '?', '['])
+}
+
+fn child_path(parent: &str, name: &str) -> String {
+    if parent == "." {
+        name.into()
+    } else {
+        format!("{parent}/{name}")
     }
 }
 

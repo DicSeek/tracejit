@@ -103,7 +103,7 @@ pub fn rust_workspace_preflight() -> SkillIr {
         steps: vec![
             step("git_state", StepOp::GitState, ReadDeclaration { files: vec![".git/HEAD".into()], ..Default::default() }, vec![]),
             step("root_manifest", StepOp::RootManifest, ReadDeclaration { files: vec!["Cargo.toml".into()], ..Default::default() }, vec![]),
-            step("member_manifests", StepOp::MemberManifests, ReadDeclaration { files: vec!["Cargo.toml".into()], globs: vec!["workspace.members minus workspace.exclude".into()], ..Default::default() }, vec![]),
+            step("member_manifests", StepOp::MemberManifests, ReadDeclaration { files: vec!["Cargo.toml".into()], globs: vec!["workspace member directories".into()], ..Default::default() }, vec![]),
             step("lock_audit", StepOp::LockAudit, ReadDeclaration { files: vec!["Cargo.lock".into()], ..Default::default() }, vec![
                 check("lockfile_present", OutcomeCheckKind::LockfilePresent, "Cargo.lock exists when required."),
                 check("path_dependencies", OutcomeCheckKind::DeclaredPathDependenciesExist, "Every external declared path dependency has a manifest."),
@@ -126,7 +126,7 @@ pub fn rust_workspace_preflight() -> SkillIr {
         known_limitations: vec![
             "Cargo target-specific dependencies are enumerated but not evaluated against the host target.".into(),
             "Unquoted TOML dotted dependency keys are rejected rather than interpreted heuristically.".into(),
-            "Only Cargo workspace member glob and exclude expansion is supported; Cargo feature resolution is outside the report.".into(),
+            "Workspace membership follows declared local path dependencies within the supplied root. Dependency and feature resolution are left to Cargo.".into(),
         ],
     }
 }

@@ -38,6 +38,23 @@ pub enum CiOutcome {
 }
 
 pub fn run(root: &Path, root_display: String, params: &Value) -> Result<CiOutcome, String> {
+    run_inner(root, root_display, params, false)
+}
+
+pub(crate) fn run_for_check(
+    root: &Path,
+    root_display: String,
+    params: &Value,
+) -> Result<CiOutcome, String> {
+    run_inner(root, root_display, params, true)
+}
+
+fn run_inner(
+    root: &Path,
+    root_display: String,
+    params: &Value,
+    allow_no_workflows: bool,
+) -> Result<CiOutcome, String> {
     let params: Params = serde_json::from_value(params.clone())
         .map_err(|error| format!("CI parameters do not match their schema: {error}"))?;
     if params
@@ -54,7 +71,7 @@ pub fn run(root: &Path, root_display: String, params: &Value) -> Result<CiOutcom
             ".github/workflows/*.yaml".into(),
         ])
         .map_err(|error| error.to_string())?;
-    if paths.is_empty() {
+    if paths.is_empty() && !allow_no_workflows {
         return Ok(deopt(
             &fs,
             "No GitHub Actions workflow exists under .github/workflows; this skill cannot classify other CI systems.",

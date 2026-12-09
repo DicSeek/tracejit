@@ -18,9 +18,9 @@ workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-tracejit-core = { path = "../tracejit-core" }
+tracejit-core = { path = "../tracejit-core", features = ["experimental"] }
 tracejit-ingest = { path = "../tracejit-ingest" }
-tracejit-vm = { path = "../tracejit-vm" }
+tracejit-vm = { path = "../tracejit-vm", features = ["experimental"] }
 
 [dev-dependencies]
 tempfile.workspace = true

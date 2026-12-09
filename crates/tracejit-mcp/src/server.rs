@@ -1,18 +1,79 @@
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 
-use rand::Rng;
+use serde::Deserialize;
 use serde_json::{Value, json};
-use tracejit_core::{CompleteRequest, ExecuteRequest, TicketRequest, ToolInfo};
-use tracejit_vm::ir;
+use tracejit_vm::check::check_workspace;
 
-use crate::Store;
+#[cfg(feature = "experimental")]
+mod experimental;
+#[cfg(feature = "experimental")]
+pub use experimental::{serve_stdio, tool_definitions};
 
-pub fn serve_stdio(
-    store: &mut Store,
+pub fn serve_check_stdio(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), String> {
+    serve(
+        input,
+        output,
+        "Run read-only repository checks.",
+        || (),
+        || {
+            json!([{
+                "name": "tracejit_check",
+                "description": "Run deterministic, read-only checks on a local repository.",
+                "inputSchema": object_schema(json!({
+                    "workspace_root": {"type": "string", "description": "Absolute repository path"},
+                    "checks": {"type": "array", "items": {"type": "string"}, "minItems": 1}
+                }), &["workspace_root"]),
+                "annotations": {"readOnlyHint": true, "openWorldHint": false}
+            }])
+        },
+        |(), name, arguments| check_tool_result(name, arguments),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckRequest {
+    workspace_root: PathBuf,
+    checks: Option<Vec<String>>,
+}
+
+fn check_tool_result(name: &str, arguments: Value) -> Value {
+    let result = (|| {
+        if name != "tracejit_check" {
+            return Err(format!("Unknown tool: {name}"));
+        }
+        let request: CheckRequest =
+            serde_json::from_value(arguments).map_err(|error| error.to_string())?;
+        if !request.workspace_root.is_absolute() {
+            return Err("workspace_root must be an absolute path".into());
+        }
+        check_workspace(&request.workspace_root, None, request.checks.as_deref())
+            .map_err(|error| error.to_string())
+    })();
+    match result {
+        Ok(report) => json!({
+            "content": [{"type": "text", "text": report.text(false)}],
+            "structuredContent": report,
+            "isError": false
+        }),
+        Err(error) => json!({
+            "content": [{"type": "text", "text": error}],
+            "structuredContent": {"status": "error", "error": error},
+            "isError": true
+        }),
+    }
+}
+
+fn serve<S>(
     input: &mut impl BufRead,
     output: &mut impl Write,
+    instructions: &str,
+    new_session: impl Fn() -> S,
+    tools: impl Fn() -> Value,
+    mut call_tool: impl FnMut(&S, &str, Value) -> Value,
 ) -> Result<(), String> {
-    let mut session_id: Option<String> = None;
+    let mut session = None;
     loop {
         let mut line = String::new();
         match input.read_line(&mut line) {
@@ -43,19 +104,15 @@ pub fn serve_stdio(
         }
         let response = match (id, method) {
             (Some(id), "initialize") => {
-                session_id = Some(format!(
-                    "{}:{:016x}",
-                    std::process::id(),
-                    rand::rng().random::<u64>()
-                ));
-                json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": false}}, "serverInfo": {"name": "tracejit", "version": env!("CARGO_PKG_VERSION")}, "instructions": "Run deterministic read-only repository preflights. Treat fallback as a fresh host task; a closed recovery is not proof of task success."}})
+                session = Some(new_session());
+                json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": false}}, "serverInfo": {"name": "tracejit", "version": env!("CARGO_PKG_VERSION")}, "instructions": instructions}})
             }
             (Some(id), "ping") => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
             (Some(id), "tools/list") => {
-                json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tool_definitions()}})
+                json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools()}})
             }
             (Some(id), "tools/call") => {
-                let Some(session_id) = session_id.as_deref() else {
+                let Some(session) = session.as_ref() else {
                     write_message(
                         output,
                         &json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32002, "message": "initialize must be called before tools/call"}}),
@@ -70,61 +127,8 @@ pub fn serve_stdio(
                     .pointer("/params/arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let result = match name {
-                    "jit_execute" => serde_json::from_value::<ExecuteRequest>(arguments)
-                        .map_err(|error| error.to_string())
-                        .and_then(|request| {
-                            serde_json::to_value(store.execute(session_id, request))
-                                .map_err(|error| error.to_string())
-                        }),
-                    "jit_resume_deopt" => serde_json::from_value::<TicketRequest>(arguments)
-                        .map_err(|error| error.to_string())
-                        .and_then(|request| {
-                            store
-                                .resume(session_id, &request.ticket_id)
-                                .and_then(|result| {
-                                    serde_json::to_value(result).map_err(|error| error.to_string())
-                                })
-                        }),
-                    "jit_complete_deopt" => serde_json::from_value::<CompleteRequest>(arguments)
-                        .map_err(|error| error.to_string())
-                        .and_then(|request| {
-                            store.complete(session_id, request).and_then(|result| {
-                                serde_json::to_value(result).map_err(|error| error.to_string())
-                            })
-                        }),
-                    "jit_health" => serde_json::from_value::<HealthRequest>(arguments)
-                        .map_err(|error| error.to_string())
-                        .and_then(|request| {
-                            store.health(&request.skill_id).and_then(|health| {
-                                serde_json::to_value(health).map_err(|error| error.to_string())
-                            })
-                        }),
-                    "jit_quarantine" => serde_json::from_value::<QuarantineRequest>(arguments)
-                        .map_err(|error| error.to_string())
-                        .and_then(|request| {
-                            if request.version < 2 {
-                                return Err(
-                                    "Only evolved skill versions can be quarantined.".into()
-                                );
-                            }
-                            store
-                                .quarantine(&request.skill_id, request.version)
-                                .and_then(|health| {
-                                    serde_json::to_value(health).map_err(|error| error.to_string())
-                                })
-                        }),
-                    _ => Err(format!("Unknown tool: {name}")),
-                };
-                match result {
-                    Ok(value) => json!({"jsonrpc": "2.0", "id": id, "result": tool_result(value)}),
-                    Err(message) => {
-                        let code = protocol_error_code(&message);
-                        let diagnostic = crate::security::redact(&message);
-                        let value = json!({"status": "protocol_error", "code": code, "diagnostic": diagnostic});
-                        json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": diagnostic}], "structuredContent": value, "isError": true}})
-                    }
-                }
+                let result = call_tool(session, name, arguments);
+                json!({"jsonrpc": "2.0", "id": id, "result": result})
             }
             (Some(id), _) => {
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}})
@@ -145,115 +149,4 @@ fn write_message(output: &mut impl Write, value: &Value) -> Result<(), String> {
 
 fn object_schema(properties: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
-}
-
-fn tool_result(value: Value) -> Value {
-    let mut result = json!({
-        "content": [{"type": "text", "text": serde_json::to_string_pretty(&value).unwrap_or_default()}],
-        "isError": false
-    });
-    // MCP structuredContent is an object. Health snapshots remain JSON arrays in text content.
-    if value.is_object() {
-        result["structuredContent"] = value;
-    }
-    result
-}
-
-fn output_schema(success: Value) -> Value {
-    let error = object_schema(
-        json!({
-            "status": {"const": "protocol_error"},
-            "code": {"type": "string"},
-            "diagnostic": {"type": "string"}
-        }),
-        &["status", "code", "diagnostic"],
-    );
-    json!({"type": "object", "anyOf": [success, error]})
-}
-
-fn execute_params_schema() -> Value {
-    // Give model providers an explicit object schema. The VM enforces the
-    // narrower schema, including required fields, for the selected skill.
-    let properties = ir::all_skills()
-        .into_iter()
-        .flat_map(|skill| {
-            skill.input_schema["properties"]
-                .as_object()
-                .expect("built-in skill input schema must declare properties")
-                .clone()
-        })
-        .collect::<serde_json::Map<String, Value>>();
-    let mut schema = object_schema(Value::Object(properties), &[]);
-    schema["description"] = json!(
-        "For rust_workspace_preflight, use require_lockfile, expected_version or expected_license as needed. \
-         For repo_ci_compliance, provide required_workflows, required_triggers and rules. \
-         Use only fields for the selected skill."
-    );
-    schema
-}
-
-pub fn tool_definitions() -> Vec<ToolInfo> {
-    vec![
-        ToolInfo {
-            name: "jit_execute".into(),
-            description: "Execute an audited deterministic read-only repository skill. Returns fast_result, fallback_required, deopt_issued, execution_error, invalid_params, or capability_denied. Business check failures are normal fast results.".into(),
-            input_schema: object_schema(json!({"skill_id": {"type": "string", "enum": [tracejit_core::RUST_WORKSPACE_PREFLIGHT, tracejit_core::REPO_CI_COMPLIANCE]}, "workspace_root": {"type": "string", "description": "Absolute path to the repository root"}, "params": execute_params_schema()}), &["skill_id", "workspace_root", "params"]),
-            output_schema: Some(output_schema(json!({"type": "object", "required": ["status"], "properties": {"status": {"enum": ["fast_result", "fallback_required", "deopt_issued", "execution_error", "invalid_params", "capability_denied"]}}}))),
-        },
-        ToolInfo {
-            name: "jit_resume_deopt".into(),
-            description: "Validate ticket session, scope, TTL, and dependency fingerprints; return idempotent logical checkpoints and remaining goals. Never treat these summaries as an OS snapshot.".into(),
-            input_schema: object_schema(json!({"ticket_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}}), &["ticket_id"]),
-            output_schema: Some(output_schema(object_schema(json!({"state": {"type": "string"}, "checkpoint": {"type": ["object", "null"]}, "remaining_goals": {"type": "array"}, "contract": {"type": "object"}, "diagnostic": {"type": ["string", "null"]}}), &["state", "checkpoint", "remaining_goals", "contract", "diagnostic"]))),
-        },
-        ToolInfo {
-            name: "jit_complete_deopt".into(),
-            description: "Idempotently settle host recovery after rechecking recorded dependencies. RecoveryClosed is protocol settlement, not proof that the host result is correct.".into(),
-            input_schema: object_schema(json!({"ticket_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}, "outcome": {"type": "string", "enum": ["host_reported_completed", "oracle_validated", "host_reported_failed", "abandoned"]}, "result_summary": {"type": "string", "maxLength": 4096}}), &["ticket_id", "outcome", "result_summary"]),
-            output_schema: Some(output_schema(object_schema(json!({"state": {"enum": ["recovery_closed", "invalidated"]}, "host_outcome": {"type": "string"}, "diagnostic": {"type": "string"}}), &["state", "host_outcome", "diagnostic"]))),
-        },
-        ToolInfo {
-            name: "jit_health".into(),
-            description: "Read persistent activation, execution counters, Deopt rate, and quarantine state for every evolved version of a skill. Returns a JSON array in text content.".into(),
-            input_schema: object_schema(json!({"skill_id": {"type": "string", "enum": [tracejit_core::RUST_WORKSPACE_PREFLIGHT, tracejit_core::REPO_CI_COMPLIANCE]}}), &["skill_id"]),
-            output_schema: None,
-        },
-        ToolInfo {
-            name: "jit_quarantine".into(),
-            description: "Persistently quarantine an active evolved version. The change is shared with CLI and future MCP processes and cannot be reversed by activation.".into(),
-            input_schema: object_schema(json!({"skill_id": {"type": "string", "enum": [tracejit_core::RUST_WORKSPACE_PREFLIGHT, tracejit_core::REPO_CI_COMPLIANCE]}, "version": {"type": "integer", "minimum": 2}}), &["skill_id", "version"]),
-            output_schema: Some(output_schema(json!({"type": "object", "required": ["skill_id", "version", "state"], "properties": {"state": {"const": "quarantined"}}}))),
-        },
-    ]
-}
-
-fn protocol_error_code(message: &str) -> &'static str {
-    if message == "ticket_expired" || message.contains("state expired") {
-        "ticket_expired"
-    } else if message.contains("another MCP session") {
-        "wrong_session"
-    } else if message.contains("different request") {
-        "conflicting_request"
-    } else if message.contains("not found") {
-        "ticket_not_found"
-    } else if message.contains("not allowed") {
-        "invalid_state"
-    } else if message.contains("Invalid") || message.contains("schema") {
-        "invalid_params"
-    } else {
-        "recovery_protocol_error"
-    }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HealthRequest {
-    skill_id: String,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct QuarantineRequest {
-    skill_id: String,
-    version: u32,
 }

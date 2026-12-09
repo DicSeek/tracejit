@@ -14,19 +14,30 @@ categories.workspace = true
 [lints]
 workspace = true
 
+[features]
+experimental = [
+    "dep:hkdf",
+    "dep:rand",
+    "dep:rusqlite",
+    "dep:sha2",
+    "dep:thiserror",
+    "dep:windows-sys",
+    "dep:zeroize",
+]
+
 [dependencies]
-hkdf.workspace = true
-rand.workspace = true
+hkdf = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-rusqlite.workspace = true
-sha2.workspace = true
-thiserror.workspace = true
-zeroize.workspace = true
+rusqlite = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+windows-sys = { workspace = true, optional = true }
 

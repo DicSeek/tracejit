@@ -1,10 +1,10 @@
 # Third-party license audit
 
-Checked on 2026-12-06. All 6 workspace crates declare `GPL-3.0-only`.
+Checked on 2026-12-09. All 6 workspace crates declare `GPL-3.0-only`.
 The root `LICENSE` matches the official GPL v3 text after whitespace normalization.
 [GNU GPL v3 text](https://www.gnu.org/licenses/gpl-3.0.txt).
 
-All 275 third-party Rust crate versions have an accepted
+All 276 third-party Rust crate versions have an accepted
 license path. The inventory includes transitive and target-specific dependencies
 from locked Cargo metadata. The benchmark scripts use Python 3.11+ and have
 zero third-party imports in the static AST scan.
@@ -23,7 +23,7 @@ Counts are grouped by Cargo's declared expressions. The table normalizes whitesp
 
 | Declared license expression | Crate versions |
 | --- | ---: |
-| `MIT OR Apache-2.0` | 176 |
+| `MIT OR Apache-2.0` | 177 |
 | `MIT` | 31 |
 | `Apache-2.0 OR MIT` | 15 |
 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 13 |
@@ -186,6 +186,7 @@ Counts are grouped by Cargo's declared expressions. The table normalizes whitesp
 | `gix-worktree` | `0.60.0` | `MIT OR Apache-2.0` |
 | `gix-worktree-stream` | `0.40.0` | `MIT OR Apache-2.0` |
 | `gix-zlib` | `0.4.1` | `MIT OR Apache-2.0` |
+| `glob` | `0.3.4` | `MIT OR Apache-2.0` |
 | `globset` | `0.4.22` | `Unlicense OR MIT` |
 | `hashbrown` | `0.14.5` | `MIT OR Apache-2.0` |
 | `hashbrown` | `0.15.5` | `MIT OR Apache-2.0` |
@@ -339,8 +340,8 @@ Counts are grouped by Cargo's declared expressions. The table normalizes whitesp
 Run from the repository root with Python 3.11+ and Cargo.
 
 ```sh
-cargo metadata --format-version 1 --locked
-python benchmarks/check_licenses.py --json
-python benchmarks/check_licenses.py --write-report docs/THIRD_PARTY_LICENSES.md
-python -m unittest discover -s benchmarks -p "test_*.py" -v
+cargo metadata --format-version 1 --all-features --locked
+python research/benchmarks/check_licenses.py --json
+python research/benchmarks/check_licenses.py --write-report docs/THIRD_PARTY_LICENSES.md
+python -m unittest discover -s research/benchmarks -p "test_*.py" -v
 ```

@@ -1,5 +1,9 @@
 # Architecture
 
+`tracejit check` and the default MCP tool, `tracejit_check`, share the check
+engine in `tracejit-vm`. It reads `.tracejit.toml` and runs the native Cargo and
+GitHub Actions checks. The research runtime below is built with `experimental`.
+
 ## Gate 1 execution
 
 `tracejit-core` owns auditable `SkillIR`, protocol DTOs, result states, guards,
@@ -70,7 +74,7 @@ enabled as manually audited Gate 1 skills.
 
 The CLI exposes `scan`, `compile`, `approve`, and `traces`. `scan --store` is
 optional. A later CLI invocation using the same data directory can list the
-stored trace summaries during their TTL. See `benchmarks/GATE2_PROTOCOL.md` for
+stored trace summaries during their TTL. See `research/benchmarks/GATE2_PROTOCOL.md` for
 human-labeled slicing metrics and the separate Baseline B cost decision.
 
 ## Gate 3 evolution
@@ -103,5 +107,5 @@ The CLI adds `evolve`, `activate`, `health` and `quarantine`. An evolution recor
 contains redacted traces and must be treated as review data, not a public
 artifact. MCP also exposes `jit_health` and `jit_quarantine`; activation remains
 an explicit CLI operation requiring the record and named human approval. See
-`benchmarks/GATE3_PROTOCOL.md` for evaluation requirements.
+`research/benchmarks/GATE3_PROTOCOL.md` for evaluation requirements.
 

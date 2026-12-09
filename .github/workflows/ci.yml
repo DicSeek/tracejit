@@ -17,14 +17,18 @@ jobs:
           toolchain: '1.95.0'
           components: rustfmt, clippy
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace --locked
-      - run: cargo build --release -p tracejit --locked
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --locked
+      - run: cargo test --workspace --all-features --locked
+      - run: cargo build --release --locked
+      - run: cargo run --release -p tracejit --locked -- check
+      - run: cargo build --release -p tracejit --features experimental --locked
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m py_compile benchmarks/*.py
+      - run: python -m py_compile research/benchmarks/*.py
         shell: bash
-      - run: python benchmarks/check_licenses.py
-      - run: python -m unittest discover -s benchmarks -p "test_*.py" -v
+      - run: python research/benchmarks/check_licenses.py
+      - run: python -m unittest discover -s research/benchmarks -p "test_*.py" -v
 

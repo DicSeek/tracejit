@@ -1,3 +1,5 @@
+#![cfg(feature = "experimental")]
+
 use std::fs;
 
 use serde_json::{Value, json};

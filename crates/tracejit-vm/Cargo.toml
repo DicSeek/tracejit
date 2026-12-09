@@ -14,11 +14,15 @@ categories.workspace = true
 [lints]
 workspace = true
 
+[features]
+experimental = ["dep:jsonschema", "tracejit-core/experimental"]
+
 [dependencies]
 cap-std.workspace = true
 gix.workspace = true
+glob.workspace = true
 globset.workspace = true
-jsonschema.workspace = true
+jsonschema = { workspace = true, optional = true }
 regex.workspace = true
 semver.workspace = true
 serde.workspace = true
@@ -32,5 +36,4 @@ yaml-rust2.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 serde_json.workspace = true
-
 

@@ -1,5 +1,6 @@
 /target
 /.tracejit
+/research/benchmarks/results/
 *.db
 *.db-shm
 *.db-wal
