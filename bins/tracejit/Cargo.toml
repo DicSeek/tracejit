@@ -1,9 +1,18 @@
 [package]
 name = "tracejit"
+description = "Guarded read-only repository preflight CLI and MCP server for coding agents"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
 
 [[bin]]
 name = "tracejit"

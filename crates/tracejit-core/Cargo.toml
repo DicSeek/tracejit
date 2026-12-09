@@ -1,9 +1,18 @@
 [package]
 name = "tracejit-core"
+description = "Skill IR, recovery contracts, keyring, and deployment state for tracejit"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 hkdf.workspace = true

@@ -14,6 +14,14 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-only"
+repository = "https://github.com/DicSeek/tracejit"
+homepage = "https://github.com/DicSeek/tracejit"
+readme = "README.md"
+keywords = ["mcp", "agent", "codex", "preflight", "security"]
+categories = ["development-tools", "command-line-utilities"]
+
+[workspace.lints.clippy]
+all = "warn"
 
 [workspace.dependencies]
 aes-gcm = "0.10.3"
