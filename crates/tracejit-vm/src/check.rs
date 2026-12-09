@@ -64,20 +64,20 @@ impl std::str::FromStr for Preset {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
-struct CheckConfig {
-    preset: Preset,
-    license: LicenseConfig,
-    cargo: CargoConfig,
-    ci: CiConfig,
-    checks: ChecksConfig,
+pub struct CheckConfig {
+    pub preset: Preset,
+    pub license: LicenseConfig,
+    pub cargo: CargoConfig,
+    pub ci: CiConfig,
+    pub checks: ChecksConfig,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
-struct LicenseConfig {
-    spdx: String,
+pub struct LicenseConfig {
+    pub spdx: String,
 }
 
 impl Default for LicenseConfig {
@@ -88,10 +88,10 @@ impl Default for LicenseConfig {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
-struct CargoConfig {
-    require_lockfile: bool,
+pub struct CargoConfig {
+    pub require_lockfile: bool,
 }
 
 impl Default for CargoConfig {
@@ -102,26 +102,43 @@ impl Default for CargoConfig {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
-struct CiConfig {
-    required_workflows: Vec<String>,
-    required_triggers: Vec<String>,
+pub struct CiConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_workflows: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_triggers: Option<Vec<String>>,
+    pub require_locked_flag: bool,
+    pub rules: Vec<CiRule>,
 }
 
 impl Default for CiConfig {
     fn default() -> Self {
         Self {
-            required_workflows: Vec::new(),
-            required_triggers: vec!["push".into(), "pull_request".into()],
+            required_workflows: None,
+            required_triggers: None,
+            require_locked_flag: true,
+            rules: Vec::new(),
         }
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CiRule {
+    pub id: String,
+    pub file: String,
+    #[serde(default)]
+    pub contains: Vec<String>,
+    #[serde(default)]
+    pub not_contains: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
-struct ChecksConfig {
-    disable: Vec<String>,
+pub struct ChecksConfig {
+    pub disable: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -293,7 +310,7 @@ fn validate_config(config: &CheckConfig) -> Result<(), CheckError> {
             "license.spdx must be a non-empty, single-line value".into(),
         ));
     }
-    for name in &config.ci.required_workflows {
+    for name in config.ci.required_workflows.as_deref().unwrap_or_default() {
         if name.contains(['/', '\\', ':'])
             || name.contains(char::is_control)
             || !(name.ends_with(".yml") || name.ends_with(".yaml"))
@@ -303,7 +320,7 @@ fn validate_config(config: &CheckConfig) -> Result<(), CheckError> {
             )));
         }
     }
-    for trigger in &config.ci.required_triggers {
+    for trigger in config.ci.required_triggers.as_deref().unwrap_or_default() {
         if trigger.trim().is_empty() || trigger.contains(char::is_control) {
             return Err(CheckError::InvalidConfig(
                 "ci.required_triggers must contain non-empty trigger names".into(),
@@ -421,9 +438,15 @@ fn run_ci_checks(
     let Some(first) = groups.next() else {
         return Ok(());
     };
+    let default_triggers = ["push".to_owned(), "pull_request".to_owned()];
+    let required_triggers = config
+        .ci
+        .required_triggers
+        .as_deref()
+        .unwrap_or(&default_triggers);
     let params = json!({
-        "required_workflows": config.ci.required_workflows,
-        "required_triggers": config.ci.required_triggers,
+        "required_workflows": config.ci.required_workflows.as_deref().unwrap_or_default(),
+        "required_triggers": required_triggers,
     });
     let outcome = ci::run_for_check(root, root_display.into(), &params)
         .map_err(|error| CheckError::Unavailable("GitHub Actions", error))?;
@@ -448,7 +471,7 @@ fn run_ci_checks(
         {
             result.add_native_check(check);
         }
-        let needs_workflows = prefix == "workflow:" || !config.ci.required_triggers.is_empty();
+        let needs_workflows = prefix == "workflow:" || !required_triggers.is_empty();
         if needs_workflows && workflow_count == 0 && result.passed {
             result.fail("No GitHub Actions workflows found under .github/workflows.");
         }
@@ -481,4 +504,101 @@ fn native_report(operator: &'static str, report: Value) -> Result<NativeReport, 
     serde_json::from_value(report).map_err(|error| {
         CheckError::Unavailable(operator, format!("invalid native report: {error}"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_rejects_unknown_fields() {
+        for input in [
+            "unknown = true",
+            "[license]\nunknown = true",
+            "[cargo]\nunknown = true",
+            "[ci]\nunknown = true",
+            "[checks]\nunknown = true",
+            "[[ci.rules]]\nid = 'rule'\nfile = 'ci.yml'\nunknown = true",
+        ] {
+            let error = toml::from_str::<CheckConfig>(input).unwrap_err();
+            assert!(error.message().contains("unknown field"), "{error}");
+        }
+    }
+
+    #[test]
+    fn config_rejects_wrong_field_types() {
+        for input in [
+            "[ci]\nrequired_workflows = 'ci.yml'",
+            "[ci]\nrequired_triggers = [1]",
+            "[ci]\nrequire_locked_flag = 'true'",
+            "[ci]\nrules = 'rule'",
+            "[[ci.rules]]\nid = 'rule'\nfile = 'ci.yml'\ncontains = 'cargo test'",
+            "[[ci.rules]]\nid = 'rule'\nfile = 'ci.yml'\nnot_contains = [true]",
+        ] {
+            let error = toml::from_str::<CheckConfig>(input).unwrap_err();
+            assert!(error.message().contains("invalid type"), "{error}");
+        }
+    }
+
+    #[test]
+    fn config_round_trips_nested_ci_rules() {
+        let config: CheckConfig = toml::from_str(
+            r#"
+preset = "ci"
+
+[license]
+spdx = "MIT"
+
+[cargo]
+require_lockfile = false
+
+[ci]
+required_workflows = ["ci.yml"]
+required_triggers = ["push"]
+require_locked_flag = false
+
+[[ci.rules]]
+id = "locked-tests"
+file = ".github/workflows/ci.yml"
+contains = ["cargo test --locked"]
+not_contains = ["continue-on-error: true"]
+
+[checks]
+disable = ["git.clean_worktree"]
+"#,
+        )
+        .unwrap();
+        validate_config(&config).unwrap();
+        assert!(!config.ci.require_locked_flag);
+        assert_eq!(
+            config.ci.rules,
+            [CiRule {
+                id: "locked-tests".into(),
+                file: ".github/workflows/ci.yml".into(),
+                contains: vec!["cargo test --locked".into()],
+                not_contains: vec!["continue-on-error: true".into()],
+            }]
+        );
+        let serialized = toml::to_string(&config).unwrap();
+        assert_eq!(toml::from_str::<CheckConfig>(&serialized).unwrap(), config);
+    }
+
+    #[test]
+    fn config_preserves_omitted_and_empty_ci_lists() {
+        let omitted: CheckConfig = toml::from_str("[ci]").unwrap();
+        assert_eq!(omitted.ci.required_workflows, None);
+        assert_eq!(omitted.ci.required_triggers, None);
+        assert!(omitted.ci.require_locked_flag);
+        assert!(omitted.ci.rules.is_empty());
+        let serialized = toml::to_string(&omitted).unwrap();
+        assert!(!serialized.contains("required_workflows"));
+        assert!(!serialized.contains("required_triggers"));
+
+        let empty: CheckConfig =
+            toml::from_str("[ci]\nrequired_workflows = []\nrequired_triggers = []").unwrap();
+        assert_eq!(empty.ci.required_workflows, Some(Vec::new()));
+        assert_eq!(empty.ci.required_triggers, Some(Vec::new()));
+        let serialized = toml::to_string(&empty).unwrap();
+        assert_eq!(toml::from_str::<CheckConfig>(&serialized).unwrap(), empty);
+    }
 }
