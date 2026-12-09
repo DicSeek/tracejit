@@ -208,6 +208,28 @@ target_dep = { path = "../../lib/target-dep" }
 }
 
 #[test]
+fn root_member_pattern_matches_cargo_for_an_excluded_path_dependency() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    write_package(
+        root,
+        ".",
+        "root",
+        r#"
+[workspace]
+resolver = "3"
+members = ["."]
+exclude = ["deps"]
+[dependencies]
+generated = { path = "deps/generated" }
+"#,
+    );
+    write_package(root, "deps/generated", "generated", "");
+
+    assert_matches_cargo(root, &["generated", "root"]);
+}
+
+#[test]
 fn member_glob_with_a_valid_package_and_a_missing_manifest_fails_closed() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();

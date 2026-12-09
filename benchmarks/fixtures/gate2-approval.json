@@ -1,7 +1,0 @@
-{
-  "schema_version": 1,
-  "candidate_id": "replace_with_candidate_id",
-  "reviewer": "named-human-reviewer",
-  "decision": "approved",
-  "rationale": "Reviewed frozen traces, replay results, capability diff and counterexamples."
-}

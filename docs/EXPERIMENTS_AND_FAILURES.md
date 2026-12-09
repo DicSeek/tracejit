@@ -168,11 +168,11 @@ cargo build --release -p tracejit --locked
 $run = Join-Path ([IO.Path]::GetTempPath()) ("tracejit-pilot-" + [guid]::NewGuid().ToString("N"))
 $gate1 = Join-Path $run "gate1"
 $gate23 = Join-Path $run "gate2_gate3"
-python -B benchmarks/run_gate1.py --cold 2 --warm 3 --concurrency 5 --output-dir $gate1
-python -B benchmarks/run_guard_suite.py --output-dir $gate1
-python -B benchmarks/run_gate2_gate3.py --output-dir $gate23
+python -B research/benchmarks/run_gate1.py --cold 2 --warm 3 --concurrency 5 --output-dir $gate1
+python -B research/benchmarks/run_guard_suite.py --output-dir $gate1
+python -B research/benchmarks/run_gate2_gate3.py --output-dir $gate23
 Copy-Item -LiteralPath (Join-Path $gate23 "gate2_report.json"), (Join-Path $gate23 "gate3_report.json") -Destination $gate1
-python -B benchmarks/compute_cost_model.py --input-dir $gate1 --output-dir $gate1 --n 20
+python -B research/benchmarks/compute_cost_model.py --input-dir $gate1 --output-dir $gate1 --n 20
 ```
 
 按正式 Gate 1 规模采集时，将整段命令中的 `--cold 2 --warm 3` 改为 `--cold 5 --warm 15`，并使用新的输出目录。
@@ -185,10 +185,10 @@ python -B benchmarks/compute_cost_model.py --input-dir $gate1 --output-dir $gate
 $labels = Read-Host "Absolute path to human-reviewed labels.json"
 $reviewer = Read-Host "Reviewer's name"
 $rationale = Read-Host "Review rationale"
-python -B benchmarks/run_gate2_gate3.py --output-dir $gate23 --evaluate-existing --labels $labels --reviewer $reviewer --review-rationale $rationale
+python -B research/benchmarks/run_gate2_gate3.py --output-dir $gate23 --evaluate-existing --labels $labels --reviewer $reviewer --review-rationale $rationale
 $reviewed = Join-Path $gate23 "reviewed-evaluation"
 Copy-Item -LiteralPath (Join-Path $reviewed "gate2_report.json"), (Join-Path $reviewed "gate3_report.json") -Destination $gate1
-python -B benchmarks/compute_cost_model.py --input-dir $gate1 --output-dir $gate1 --n 20
+python -B research/benchmarks/compute_cost_model.py --input-dir $gate1 --output-dir $gate1 --n 20
 ```
 
 ## 失败案例档案（Failure Cases Dossier）

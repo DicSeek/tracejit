@@ -289,18 +289,18 @@ python -B research/benchmarks/check_licenses.py --json
 
 ### 8.4 真实 Gate 实验复跑
 
-复跑归档 Pilot 时，在冻结提交 `43775e0` 的独立工作副本构建锁定二进制，按 [`protocol_snapshot.json`][snapshot] 和 [Gate 2/3 快照][gate23snapshot] 固定 CLI、provider、model、reasoning effort 与工具集合。真实采集会访问配置的 Codex provider 并使用模型配额。采集和汇总输出写到工作副本外。Gate 1 若遇到样本失败可返回 `1`，同时保留失败行，后续汇总须纳入这些行。见 [`benchmarks/README.md`][benchreadme]、[`run_gate1.py`][run1] 和 [`run_gate2_gate3.py`][run23]。
+复跑归档 Pilot 时，在冻结提交 `43775e0` 的独立工作副本构建锁定二进制，按 [`protocol_snapshot.json`][snapshot] 和 [Gate 2/3 快照][gate23snapshot] 固定 CLI、provider、model、reasoning effort 与工具集合。真实采集会访问配置的 Codex provider 并使用模型配额。采集和汇总输出写到工作副本外。Gate 1 若遇到样本失败可返回 `1`，同时保留失败行，后续汇总须纳入这些行。见 [`research/benchmarks/README.md`][benchreadme]、[`run_gate1.py`][run1] 和 [`run_gate2_gate3.py`][run23]。
 
 ```powershell
 cargo build --release -p tracejit --locked
 $run = Join-Path ([IO.Path]::GetTempPath()) ("tracejit-pilot-" + [guid]::NewGuid().ToString("N"))
 $gate1 = Join-Path $run "gate1"
 $gate23 = Join-Path $run "gate2_gate3"
-python -B benchmarks/run_gate1.py --cold 2 --warm 3 --concurrency 5 --output-dir $gate1
-python -B benchmarks/run_guard_suite.py --output-dir $gate1
-python -B benchmarks/run_gate2_gate3.py --output-dir $gate23
+python -B research/benchmarks/run_gate1.py --cold 2 --warm 3 --concurrency 5 --output-dir $gate1
+python -B research/benchmarks/run_guard_suite.py --output-dir $gate1
+python -B research/benchmarks/run_gate2_gate3.py --output-dir $gate23
 Copy-Item -LiteralPath (Join-Path $gate23 "gate2_report.json"), (Join-Path $gate23 "gate3_report.json") -Destination $gate1
-python -B benchmarks/compute_cost_model.py --input-dir $gate1 --output-dir $gate1 --n 20
+python -B research/benchmarks/compute_cost_model.py --input-dir $gate1 --output-dir $gate1 --n 20
 ```
 
 ## 9. 已知局限与后续可选动作
@@ -336,10 +336,10 @@ git push origin refs/tags/v0.1.0
 $labels = Read-Host "Absolute path to human-reviewed labels.json"
 $reviewer = Read-Host "Human reviewer name"
 $rationale = Read-Host "Signed review rationale"
-python -B benchmarks/run_gate2_gate3.py --output-dir $gate23 --evaluate-existing --labels $labels --reviewer $reviewer --review-rationale $rationale
+python -B research/benchmarks/run_gate2_gate3.py --output-dir $gate23 --evaluate-existing --labels $labels --reviewer $reviewer --review-rationale $rationale
 $reviewed = Join-Path $gate23 "reviewed-evaluation"
 Copy-Item -LiteralPath (Join-Path $reviewed "gate2_report.json"), (Join-Path $reviewed "gate3_report.json") -Destination $gate1
-python -B benchmarks/compute_cost_model.py --input-dir $gate1 --output-dir $gate1 --n 20
+python -B research/benchmarks/compute_cost_model.py --input-dir $gate1 --output-dir $gate1 --n 20
 ```
 
 ### 9.3 按 Pivot 收缩为轻量 Guarded Runtime

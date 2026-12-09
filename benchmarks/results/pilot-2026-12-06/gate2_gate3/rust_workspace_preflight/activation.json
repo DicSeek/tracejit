@@ -1,7 +1,0 @@
-{
-  "status": "active",
-  "skill_id": "rust_workspace_preflight",
-  "version": 2,
-  "activation_scope": "audited native template registry; full regression and renewed human approval",
-  "note": "Human approval is recorded; no generated executable code or hot patch was installed."
-}

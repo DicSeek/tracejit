@@ -1,7 +1,0 @@
-{
-  "status": "approved",
-  "skill_id": "repo_ci_compliance",
-  "version": 1,
-  "activation_scope": "audited native template registry",
-  "note": "Human approval is recorded. No generated executable code or hot patch was installed."
-}

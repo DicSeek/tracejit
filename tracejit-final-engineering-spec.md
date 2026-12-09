@@ -292,7 +292,7 @@ tracejit/
 │   ├── tracejit-ingest/     # Gate 2：Codex 轨迹、依赖证据与安全存储
 │   └── tracejit-compiler/   # Gate 2/3：切片、参数提升、Guard 与重编译
 ├── bins/tracejit/           # run / serve / inspect / approve / scan / compile
-└── benchmarks/              # 固定实验协议、Oracle、基线和成本计算
+└── research/benchmarks/     # 固定实验协议、Oracle、基线和成本计算
 ```
 
 核心依赖可优先评估 `tokio`、`clap`、`serde`、`serde_json`、`toml`、`jsonschema`、`cel-interpreter`、`cap-std`、`globset`、`rusqlite`、`hmac`、`sha2`、`gix` 和成熟 MCP Rust SDK。选型以实际维护状态和接口适配为准，不为预设 crate 名单牺牲实现质量。

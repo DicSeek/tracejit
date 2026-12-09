@@ -63,12 +63,13 @@ impl ReadOnlyFs {
         self.read_with_limit(path, MAX_FILE_BYTES, false)
     }
 
-    pub fn read_with_limit(
+    pub(crate) fn read_with_limit(
         &mut self,
         path: &str,
         limit: u64,
         record: bool,
     ) -> Result<String, ReadError> {
+        let limit = limit.min(MAX_FILE_BYTES);
         reject_path(path)?;
         let metadata = self
             .directory
@@ -392,4 +393,55 @@ pub fn digest_rows<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> String
         hasher.update(digest.as_bytes());
     }
     format!("{:x}", hasher.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_FILE_BYTES, ReadError, ReadOnlyFs};
+    use std::fs;
+
+    #[test]
+    fn read_with_limit_rejects_oversized_files_without_recording_them() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("large.txt"), b"12345").unwrap();
+        let mut reader = ReadOnlyFs::open(root.path()).unwrap();
+
+        let result = reader.read_with_limit("large.txt", 4, true);
+
+        assert!(matches!(result, Err(ReadError::TooLarge(path, 4)) if path == "large.txt"));
+        assert_eq!(reader.bytes_read(), 0);
+        assert!(reader.read_set().is_empty());
+    }
+
+    #[test]
+    fn read_with_limit_accepts_files_at_the_limit() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("small.txt"), b"1234").unwrap();
+        let mut reader = ReadOnlyFs::open(root.path()).unwrap();
+
+        assert_eq!(
+            reader.read_with_limit("small.txt", 4, true).unwrap(),
+            "1234"
+        );
+        assert_eq!(reader.bytes_read(), 4);
+        assert!(reader.read_set().contains_key("small.txt"));
+    }
+
+    #[test]
+    fn read_with_limit_cannot_raise_the_global_read_limit() {
+        let root = tempfile::tempdir().unwrap();
+        fs::File::create(root.path().join("large.txt"))
+            .unwrap()
+            .set_len(MAX_FILE_BYTES + 1)
+            .unwrap();
+        let mut reader = ReadOnlyFs::open(root.path()).unwrap();
+
+        let result = reader.read_with_limit("large.txt", u64::MAX, true);
+
+        assert!(
+            matches!(result, Err(ReadError::TooLarge(path, MAX_FILE_BYTES)) if path == "large.txt")
+        );
+        assert_eq!(reader.bytes_read(), 0);
+        assert!(reader.read_set().is_empty());
+    }
 }
