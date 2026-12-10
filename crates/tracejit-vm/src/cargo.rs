@@ -139,6 +139,7 @@ fn run_inner(
         .unwrap_or(true);
     let expected_version = params.get("expected_version").and_then(Value::as_str);
     let expected_license = params.get("expected_license").and_then(Value::as_str);
+    let redact_parse_errors = inspect_index.is_some();
     let mut fs = ReadOnlyFs::open(root).map_err(|error| error.to_string())?;
     let mut completed = Vec::new();
     let mut checkpoints = Vec::new();
@@ -171,7 +172,11 @@ fn run_inner(
         Err(error) => {
             return Ok(deopt(
                 "cargo.workspace",
-                &format!("Root Cargo.toml cannot be parsed: {error}"),
+                &parse_error(
+                    "Root Cargo.toml cannot be parsed",
+                    &error,
+                    redact_parse_errors,
+                ),
                 (root, &fs, &git, completed, checkpoints),
                 "Diagnose the malformed root manifest with the host.",
             ));
@@ -247,7 +252,11 @@ fn run_inner(
                 Err(error) => {
                     return Ok(deopt(
                         "cargo.workspace",
-                        &format!("Cannot parse {manifest_path}: {error}"),
+                        &parse_error(
+                            &format!("Cannot parse {manifest_path}"),
+                            &error,
+                            redact_parse_errors,
+                        ),
                         (root, &fs, &git, completed, checkpoints),
                         "Diagnose the malformed member manifest with the host.",
                     ));
@@ -404,8 +413,12 @@ fn run_inner(
                                 Err(error) => {
                                     return Ok(deopt(
                                         "cargo.semantics",
-                                        &format!(
-                                            "Cannot parse path dependency manifest {manifest_path}: {error}"
+                                        &parse_error(
+                                            &format!(
+                                                "Cannot parse path dependency manifest {manifest_path}"
+                                            ),
+                                            &error,
+                                            redact_parse_errors,
                                         ),
                                         (root, &fs, &git, completed, checkpoints),
                                         "Inspect the external path dependency manifest.",
@@ -473,7 +486,7 @@ fn run_inner(
         Err(error) => {
             return Ok(deopt(
                 "cargo.semantics",
-                &format!("Cargo.lock cannot be parsed: {error}"),
+                &parse_error("Cargo.lock cannot be parsed", &error, redact_parse_errors),
                 (root, &fs, &git, completed, checkpoints),
                 "Diagnose Cargo.lock with the host.",
             ));
@@ -1193,4 +1206,16 @@ fn check(id: &str, passed: bool, diagnostics: Vec<String>, evidence: Value) -> V
 
 fn internal_error(diagnostic: String, step: &str) -> String {
     format!("{step}: {diagnostic}")
+}
+
+fn parse_error(context: &str, error: &toml::de::Error, redact: bool) -> String {
+    if redact {
+        // TOML parser messages can quote the original input.
+        error.span().map_or_else(
+            || context.into(),
+            |span| format!("{context} at byte {}", span.start),
+        )
+    } else {
+        format!("{context}: {error}")
+    }
 }

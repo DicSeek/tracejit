@@ -2,6 +2,7 @@
 
 mod license_text_present;
 mod locked_flag;
+mod msrv_consistency;
 mod workspace_inherit;
 
 use std::collections::BTreeSet;
@@ -54,7 +55,11 @@ pub fn check_ids() -> impl Iterator<Item = &'static str> {
     CARGO_CHECKS
         .iter()
         .map(|(id, _)| *id)
-        .chain([license_text_present::ID, workspace_inherit::ID])
+        .chain([
+            license_text_present::ID,
+            workspace_inherit::ID,
+            msrv_consistency::ID,
+        ])
         .chain(CI_CHECKS.iter().map(|(id, _)| *id))
         .chain([locked_flag::ID, CLEAN_WORKTREE])
 }
@@ -125,12 +130,14 @@ impl Default for LicenseConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct CargoConfig {
     pub require_lockfile: bool,
+    pub msrv_consistency: bool,
 }
 
 impl Default for CargoConfig {
     fn default() -> Self {
         Self {
             require_lockfile: true,
+            msrv_consistency: true,
         }
     }
 }
@@ -370,11 +377,19 @@ fn check_open_workspace(
 
     let root_display = root.display().to_string();
     let mut results = Vec::with_capacity(selected.len());
-    run_cargo_checks(root, &root_display, &config, &selected, &mut results)?;
+    let msrv = run_cargo_checks(root, &root_display, &config, &selected, &mut results)?;
     if selected.contains(license_text_present::ID) {
         results.push(license_text_present::run(fs, &config.license.spdx)?);
     }
-    run_ci_checks(root, &root_display, fs, &config.ci, &selected, &mut results)?;
+    run_ci_checks(
+        root,
+        &root_display,
+        fs,
+        &config.ci,
+        &selected,
+        msrv,
+        &mut results,
+    )?;
     if selected.contains(CLEAN_WORKTREE) {
         let clean = git::clean_worktree(root)
             .map_err(|error| CheckError::Unavailable(CLEAN_WORKTREE, error))?;
@@ -789,28 +804,39 @@ fn run_cargo_checks(
     config: &CheckConfig,
     selected: &BTreeSet<&str>,
     results: &mut Vec<CheckResult>,
-) -> Result<(), CheckError> {
+) -> Result<Option<msrv_consistency::Msrv>, CheckError> {
     let mut groups = CARGO_CHECKS
         .iter()
         .filter(|(id, _)| selected.contains(id))
         .peekable();
     let check_inheritance = selected.contains(workspace_inherit::ID);
-    if groups.peek().is_none() && !check_inheritance {
-        return Ok(());
+    let check_msrv = selected.contains(msrv_consistency::ID);
+    let inspect_msrv = check_msrv && config.cargo.msrv_consistency;
+    if check_msrv && !inspect_msrv {
+        results.push(CheckResult::new(msrv_consistency::ID));
+    }
+    if groups.peek().is_none() && !check_inheritance && !inspect_msrv {
+        return Ok(None);
     }
     let params = json!({
         "require_lockfile": config.cargo.require_lockfile,
         "expected_license": config.license.spdx,
     });
     let mut inheritance = None;
+    let mut msrv = Ok(None);
     let mut inspect = |index: cargo::WorkspaceIndex<'_>| {
-        inheritance = Some(workspace_inherit::run(index));
+        if inspect_msrv {
+            msrv = msrv_consistency::Msrv::from_packages(&index).map(Some);
+        }
+        if check_inheritance {
+            inheritance = Some(workspace_inherit::run(index));
+        }
     };
     let outcome = cargo::run_for_standard_checks(
         root,
         root_display.into(),
         &params,
-        check_inheritance.then_some(&mut inspect),
+        (check_inheritance || inspect_msrv).then_some(&mut inspect),
     )
     .map_err(|error| CheckError::Unavailable("Cargo workspace", error))?;
     let report = match outcome {
@@ -839,15 +865,16 @@ fn run_cargo_checks(
         }
         results.push(result);
     }
-    Ok(())
+    msrv
 }
 
 fn run_ci_checks(
     root: &Path,
     root_display: &str,
-    fs: &ReadOnlyFs,
+    fs: &mut ReadOnlyFs,
     config: &CiConfig,
     selected: &BTreeSet<&str>,
+    mut msrv: Option<msrv_consistency::Msrv>,
     results: &mut Vec<CheckResult>,
 ) -> Result<(), CheckError> {
     let mut groups = CI_CHECKS
@@ -855,10 +882,13 @@ fn run_ci_checks(
         .filter(|(id, _)| selected.contains(id))
         .peekable();
     let check_locked = selected.contains(locked_flag::ID);
-    if groups.peek().is_none() && !check_locked {
+    if groups.peek().is_none() && !check_locked && msrv.is_none() {
         return Ok(());
     }
-    if config.required_workflows.is_none() {
+    if let Some(policy) = &mut msrv {
+        policy.check_toolchain_file(fs)?;
+    }
+    if config.required_workflows.is_none() || msrv.is_some() {
         match fs.ensure_directory(WORKFLOW_DIR) {
             Ok(()) | Err(ReadError::NotFound(_)) => {}
             Err(error) => return Err(ci_unavailable(error)),
@@ -867,12 +897,20 @@ fn run_ci_checks(
     let required_workflows = config.required_workflows.as_deref().unwrap_or_default();
     let defaults = default_triggers();
     let required_triggers = config.required_triggers.as_deref().unwrap_or(&defaults);
+    let rules = if selected.contains(LITERAL_RULES) {
+        config.rules.as_slice()
+    } else {
+        &[]
+    };
     let params = json!({
         "required_workflows": required_workflows,
         "required_triggers": required_triggers,
-        "rules": config.rules,
+        "rules": rules,
     });
     let outcome = ci::run_for_check(root, root_display.into(), &params, |index| {
+        if let Some(policy) = msrv {
+            results.push(policy.check_workflows(index.scoped(required_workflows)));
+        }
         if check_locked {
             results.push(locked_flag::run(
                 index.scoped(required_workflows),
@@ -1023,6 +1061,7 @@ mod tests {
     #[test]
     fn config_rejects_wrong_field_types() {
         for input in [
+            "[cargo]\nmsrv_consistency = 'true'",
             "[ci]\nrequired_workflows = 'ci.yml'",
             "[ci]\nrequired_triggers = [1]",
             "[ci]\nrequire_locked_flag = 'true'",
