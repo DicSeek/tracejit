@@ -81,6 +81,8 @@ fail-closed inputs are detailed in the [Cargo support contract](CARGO_SUPPORT.md
 
 ## Default checks
 
+These notes reflect the December 9, 2026 P0/P1 integration baseline.
+
 | Preset | Checks |
 | --- | --- |
 | `rust-personal` | Cargo preflight, lockfile presence and consistency, SPDX metadata, required workflow files and triggers |
@@ -95,8 +97,10 @@ policy failures returns `1`. A passing check returns `0`.
 `tracejit list` prints the registered IDs. `tracejit init` and `tracejit hook`
 print templates. The Git worktree check uses repository-local configuration
 and returns exit `2` for repositories with configured Git filters or submodules.
-MSRV consistency, workflow `--locked` enforcement, and license-text validation
-are P2 work.
+
+P2-P4 subsequently added `cargo.msrv_consistency`, `ci.locked_flag`,
+`license.text_present`, companion checks, and the quality suite. See the
+[changelog](../CHANGELOG.md) and [quality guide](QUALITY.md).
 
 ## Research transition
 
