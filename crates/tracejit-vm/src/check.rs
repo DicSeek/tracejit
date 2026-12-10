@@ -1,6 +1,7 @@
 //! Read-only repository checks shared by the CLI and MCP.
 
 mod license_text_present;
+mod workspace_inherit;
 
 use std::collections::BTreeSet;
 use std::fmt::{self, Write as _};
@@ -52,7 +53,7 @@ pub fn check_ids() -> impl Iterator<Item = &'static str> {
     CARGO_CHECKS
         .iter()
         .map(|(id, _)| *id)
-        .chain(std::iter::once(license_text_present::ID))
+        .chain([license_text_present::ID, workspace_inherit::ID])
         .chain(CI_CHECKS.iter().map(|(id, _)| *id))
         .chain(std::iter::once(CLEAN_WORKTREE))
 }
@@ -763,12 +764,8 @@ fn select_checks(
             })
             .collect();
     }
-    // Honor the Cargo opt-out in CI configs when a caller overrides the preset.
-    let ci_without_cargo =
-        config.preset == Preset::Ci && CARGO_CHECKS.iter().all(|(id, _)| disabled.contains(id));
     let selected: BTreeSet<_> = check_ids()
         .filter(|id| !disabled.contains(id))
-        .filter(|id| *id != license_text_present::ID || !ci_without_cargo)
         // Presets run literal checks when configured. Explicit selection can also check an empty set.
         .filter(|id| *id != LITERAL_RULES || !config.ci.rules.is_empty())
         .filter(|id| match preset {
@@ -792,16 +789,29 @@ fn run_cargo_checks(
     selected: &BTreeSet<&str>,
     results: &mut Vec<CheckResult>,
 ) -> Result<(), CheckError> {
-    let mut groups = CARGO_CHECKS.iter().filter(|(id, _)| selected.contains(id));
-    let Some(first) = groups.next() else {
+    let mut groups = CARGO_CHECKS
+        .iter()
+        .filter(|(id, _)| selected.contains(id))
+        .peekable();
+    let check_inheritance = selected.contains(workspace_inherit::ID);
+    if groups.peek().is_none() && !check_inheritance {
         return Ok(());
-    };
+    }
     let params = json!({
         "require_lockfile": config.cargo.require_lockfile,
         "expected_license": config.license.spdx,
     });
-    let outcome = cargo::run_for_check(root, root_display.into(), &params)
-        .map_err(|error| CheckError::Unavailable("Cargo workspace", error))?;
+    let mut inheritance = None;
+    let mut inspect = |index: cargo::WorkspaceIndex<'_>| {
+        inheritance = Some(workspace_inherit::run(index));
+    };
+    let outcome = cargo::run_for_standard_checks(
+        root,
+        root_display.into(),
+        &params,
+        check_inheritance.then_some(&mut inspect),
+    )
+    .map_err(|error| CheckError::Unavailable("Cargo workspace", error))?;
     let report = match outcome {
         cargo::PreflightOutcome::Report { report, .. } => native_report("Cargo workspace", report)?,
         cargo::PreflightOutcome::Deopt { reason, .. } => {
@@ -811,7 +821,10 @@ fn run_cargo_checks(
             ));
         }
     };
-    for &(id, native_ids) in std::iter::once(first).chain(groups) {
+    if let Some(result) = inheritance {
+        results.push(result?);
+    }
+    for &(id, native_ids) in groups {
         let mut result = CheckResult::new(id);
         for native_id in native_ids {
             let check = report

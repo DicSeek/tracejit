@@ -1,0 +1,125 @@
+use super::{Member, Workspace, inherited_string};
+
+/// A view of the manifests and resolved declarations from a successful preflight.
+pub(crate) struct WorkspaceIndex<'a> {
+    pub(crate) workspace: &'a Workspace,
+    pub(crate) members: &'a [&'a Member],
+}
+
+impl Workspace {
+    pub(crate) fn package_string(&self, field: &str) -> Result<Option<&str>, String> {
+        let Some(package) = &self.package else {
+            return Ok(None);
+        };
+        match field {
+            "version" => Ok(package.version.as_deref()),
+            "license" => Ok(package.license.as_deref()),
+            _ => match package.fields.get(field) {
+                None => Ok(None),
+                Some(toml::Value::String(value)) => Ok(Some(value)),
+                Some(_) => Err(format!(
+                    "Cargo.toml: workspace.package.{field} must be a string."
+                )),
+            },
+        }
+    }
+}
+
+impl Member {
+    pub(crate) fn package_string<'a>(
+        &'a self,
+        field: &str,
+        workspace_value: Option<&'a str>,
+    ) -> Result<(Option<&'a str>, bool), String> {
+        inherited_string(
+            self.package_fields.get(field),
+            workspace_value,
+            field,
+            &self.manifest,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::cargo::{DependencySource, PreflightOutcome, run_for_standard_checks};
+
+    #[test]
+    fn index_preserves_dependency_origins_and_versions_alongside_paths() {
+        const ROOT: &str = "\
+[package]
+name = 'root'
+publish = false
+[workspace]
+[workspace.package]
+rust-version = '1.95'
+[workspace.dependencies]
+shared = { path = 'child', package = 'resolved', version = '1.2' }
+[dependencies]
+shared.workspace = true
+[dev-dependencies]
+direct = { path = 'child', package = 'resolved', version = '=1.2.3' }
+";
+        const CHILD: &str = "[package]\nname = 'resolved'\nversion = '1.2.3'\n";
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        fs::write(root.join("Cargo.toml"), ROOT).unwrap();
+        fs::create_dir(root.join("child")).unwrap();
+        fs::write(root.join("child/Cargo.toml"), CHILD).unwrap();
+
+        let mut inspect = |index: WorkspaceIndex<'_>| {
+            let [root, child] = index.members else {
+                panic!("expected root and child")
+            };
+            assert_eq!(root.manifest, "Cargo.toml");
+            assert_eq!(child.manifest, "child/Cargo.toml");
+            assert_eq!(root.package_fields["publish"].as_bool(), Some(false));
+            assert_eq!(
+                index.workspace.package_string("rust-version").unwrap(),
+                Some("1.95")
+            );
+            for (dependency, (alias, inherited, requirement)) in root
+                .declared_deps
+                .iter()
+                .zip([("shared", true, "^1.2"), ("direct", false, "=1.2.3")])
+            {
+                assert_eq!(dependency.name, alias);
+                assert_eq!(dependency.package, "resolved");
+                assert_eq!(dependency.workspace_inherited, inherited);
+                assert!(
+                    matches!(&dependency.source, DependencySource::Path { path } if path == "child")
+                );
+                assert_eq!(
+                    dependency
+                        .version_requirement()
+                        .unwrap()
+                        .unwrap()
+                        .to_string(),
+                    requirement
+                );
+            }
+            assert_eq!(root.declared_deps.len(), 2);
+        };
+        let outcome = run_for_standard_checks(
+            root,
+            "root".into(),
+            &serde_json::Value::Null,
+            Some(&mut inspect),
+        )
+        .unwrap();
+        let PreflightOutcome::Report {
+            report, checkpoint, ..
+        } = outcome
+        else {
+            panic!("expected a report")
+        };
+        assert_eq!(
+            report["members"][0]["dependencies"][0]["requirement"],
+            serde_json::json!({"path": "child"})
+        );
+        assert_eq!(checkpoint.read_bytes, (ROOT.len() + CHILD.len()) as u64);
+    }
+}
