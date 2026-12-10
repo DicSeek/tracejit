@@ -28,7 +28,7 @@ pub(crate) struct Workspace {
     exclude: Vec<String>,
     pub(crate) package: Option<WorkspacePackage>,
     #[serde(default)]
-    pub(crate) dependencies: BTreeMap<String, toml::Value>,
+    dependencies: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,14 +79,23 @@ pub(crate) struct Dependency {
     pub(crate) source: DependencySource,
     pub(crate) declaration: String,
     pub(crate) workspace_inherited: bool,
-    version: Option<String>,
+    pub(crate) version: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DependencySource {
-    Registry { source: Option<String> },
-    Git { url: String },
-    Path { path: String },
+    Registry {
+        source: Option<String>,
+    },
+    Git {
+        url: String,
+        branch: Option<String>,
+        tag: Option<String>,
+        rev: Option<String>,
+    },
+    Path {
+        path: PathBuf,
+    },
     Workspace,
 }
 
@@ -334,7 +343,7 @@ fn run_inner(
                 ));
             }
         };
-        let declared_deps = match collect_dependencies(member_manifest, &workspace.dependencies) {
+        let declared_deps = match collect_dependencies(member_manifest, workspace) {
             Ok(dependencies) => dependencies,
             Err(diagnostic) => {
                 return Ok(deopt(
@@ -462,7 +471,7 @@ fn run_inner(
                         ));
                     }
                 }
-                DependencySource::Git { url } => declared_external.push((
+                DependencySource::Git { url, .. } => declared_external.push((
                     member,
                     dependency,
                     json!({"status": "git_requires_review", "url": url}),
@@ -509,7 +518,7 @@ fn run_inner(
                                 .is_some_and(|source| source.starts_with("registry+"))
                                 && (version.is_empty() || package.version == version)
                         }
-                        DependencySource::Git { url } => {
+                        DependencySource::Git { url, .. } => {
                             package.source.as_deref().is_some_and(|source| {
                                 source.starts_with("git+")
                                     && source[4..].split('#').next().is_some_and(|locked_url| {
@@ -535,7 +544,7 @@ fn run_inner(
                     name: member.name.clone(),
                     package: member.name.clone(),
                     source: DependencySource::Path {
-                        path: member.path.clone(),
+                        path: member.path.as_str().into(),
                     },
                     declaration: "workspace member".into(),
                     workspace_inherited: false,
@@ -790,6 +799,7 @@ fn run_inner(
         inspect_index(WorkspaceIndex {
             workspace,
             members: &members,
+            root: &dependency_root,
         });
     }
     Ok(PreflightOutcome::Report {
@@ -805,7 +815,7 @@ fn dependency_json(dependency: &Dependency) -> Value {
             "registry",
             json!({"version": dependency.version, "source": source}),
         ),
-        DependencySource::Git { url } => ("git", json!({"url": url})),
+        DependencySource::Git { url, .. } => ("git", json!({"url": url})),
         DependencySource::Path { path } => ("path", json!({"path": path})),
         DependencySource::Workspace => ("workspace", json!({})),
     };
@@ -934,7 +944,7 @@ fn inherited_string<'a>(
 
 fn collect_dependencies(
     manifest: &Manifest,
-    workspace: &BTreeMap<String, toml::Value>,
+    workspace: &Workspace,
 ) -> Result<Vec<Dependency>, String> {
     let mut result = Vec::new();
     for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
@@ -964,20 +974,14 @@ fn collect_dependencies(
 
 fn parse_dependency_table(
     table: &toml::map::Map<String, toml::Value>,
-    workspace: &BTreeMap<String, toml::Value>,
+    workspace: &Workspace,
     declaration: &str,
     result: &mut Vec<Dependency>,
 ) -> Result<(), String> {
     for (name, value) in table {
         let mut dependency = parse_dependency(name, value, declaration)?;
         if dependency.source == DependencySource::Workspace {
-            let inherited = workspace.get(name).ok_or_else(|| format!("Dependency '{name}' uses workspace = true but [workspace.dependencies.{name}] is missing."))?;
-            let mut base = parse_dependency(name, inherited, "workspace.dependencies")?;
-            if base.source == DependencySource::Workspace {
-                return Err(format!(
-                    "Workspace dependency '{name}' cannot recursively inherit itself."
-                ));
-            }
+            let mut base = workspace.dependency(name)?.ok_or_else(|| format!("Dependency '{name}' uses workspace = true but [workspace.dependencies.{name}] is missing."))?;
             base.declaration = format!("{declaration}.{name} (workspace inherited)");
             base.workspace_inherited = true;
             dependency = base;
@@ -1039,7 +1043,20 @@ fn parse_dependency(
             let source = match (workspace, path, git) {
                 (true, None, None) => DependencySource::Workspace,
                 (false, Some(path), None) => DependencySource::Path { path: path.into() },
-                (false, None, Some(url)) => DependencySource::Git { url: url.into() },
+                (false, None, Some(url)) => {
+                    let reference = |name| {
+                        table
+                            .get(name)
+                            .and_then(toml::Value::as_str)
+                            .map(str::to_owned)
+                    };
+                    DependencySource::Git {
+                        url: url.into(),
+                        branch: reference("branch"),
+                        tag: reference("tag"),
+                        rev: reference("rev"),
+                    }
+                }
                 (false, None, None) => DependencySource::Registry {
                     source: table
                         .get("registry")
@@ -1086,7 +1103,7 @@ impl Dependency {
         })
     }
 
-    fn workspace_path(&self, root: &Path, member: &str) -> Option<String> {
+    fn resolved_path(&self, root: &Path, member: &str) -> Option<PathBuf> {
         let DependencySource::Path { path } = &self.source else {
             return None;
         };
@@ -1095,7 +1112,11 @@ impl Dependency {
         } else {
             member
         };
-        let path = normalize_path(&root.join(base).join(path));
+        Some(normalize_path(&root.join(base).join(path)))
+    }
+
+    fn workspace_path(&self, root: &Path, member: &str) -> Option<String> {
+        let path = self.resolved_path(root, member)?;
         let relative = strip_workspace_prefix(root, &path)?.to_str()?;
         Some(if relative.is_empty() {
             ".".into()

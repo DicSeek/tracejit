@@ -1,5 +1,6 @@
 //! Read-only repository checks shared by the CLI and MCP.
 
+mod dep_drift;
 mod license_text_present;
 mod locked_flag;
 mod msrv_consistency;
@@ -59,6 +60,7 @@ pub fn check_ids() -> impl Iterator<Item = &'static str> {
             license_text_present::ID,
             workspace_inherit::ID,
             msrv_consistency::ID,
+            dep_drift::ID,
         ])
         .chain(CI_CHECKS.iter().map(|(id, _)| *id))
         .chain([locked_flag::ID, CLEAN_WORKTREE])
@@ -810,12 +812,13 @@ fn run_cargo_checks(
         .filter(|(id, _)| selected.contains(id))
         .peekable();
     let check_inheritance = selected.contains(workspace_inherit::ID);
+    let check_drift = selected.contains(dep_drift::ID);
     let check_msrv = selected.contains(msrv_consistency::ID);
     let inspect_msrv = check_msrv && config.cargo.msrv_consistency;
     if check_msrv && !inspect_msrv {
         results.push(CheckResult::new(msrv_consistency::ID));
     }
-    if groups.peek().is_none() && !check_inheritance && !inspect_msrv {
+    if groups.peek().is_none() && !check_inheritance && !check_drift && !inspect_msrv {
         return Ok(None);
     }
     let params = json!({
@@ -823,10 +826,14 @@ fn run_cargo_checks(
         "expected_license": config.license.spdx,
     });
     let mut inheritance = None;
+    let mut drift = None;
     let mut msrv = Ok(None);
     let mut inspect = |index: cargo::WorkspaceIndex<'_>| {
         if inspect_msrv {
             msrv = msrv_consistency::Msrv::from_packages(&index).map(Some);
+        }
+        if check_drift {
+            drift = Some(dep_drift::run(&index));
         }
         if check_inheritance {
             inheritance = Some(workspace_inherit::run(index));
@@ -836,7 +843,7 @@ fn run_cargo_checks(
         root,
         root_display.into(),
         &params,
-        (check_inheritance || inspect_msrv).then_some(&mut inspect),
+        (check_inheritance || check_drift || inspect_msrv).then_some(&mut inspect),
     )
     .map_err(|error| CheckError::Unavailable("Cargo workspace", error))?;
     let report = match outcome {
@@ -850,6 +857,9 @@ fn run_cargo_checks(
     };
     if let Some(result) = inheritance {
         results.push(result?);
+    }
+    if let Some(result) = drift {
+        results.push(result.map_err(|error| CheckError::Unavailable("Cargo workspace", error))?);
     }
     for &(id, native_ids) in groups {
         let mut result = CheckResult::new(id);
@@ -1310,7 +1320,7 @@ disable = ["git.clean_worktree"]
         assert_eq!(toml::from_str::<CheckConfig>(&serialized).unwrap(), empty);
     }
 
-    fn write_fixture(root: &Path, path: &str, contents: impl AsRef<[u8]>) {
+    pub(super) fn write_fixture(root: &Path, path: &str, contents: impl AsRef<[u8]>) {
         let path = root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();

@@ -1,12 +1,49 @@
-use super::{Member, Workspace, inherited_string};
+use std::path::Path;
+
+use super::{Dependency, DependencySource, Member, Workspace, inherited_string, parse_dependency};
 
 /// A view of the manifests and resolved declarations from a successful preflight.
 pub(crate) struct WorkspaceIndex<'a> {
     pub(crate) workspace: &'a Workspace,
     pub(crate) members: &'a [&'a Member],
+    pub(super) root: &'a Path,
+}
+
+impl WorkspaceIndex<'_> {
+    pub(crate) fn source_identity(
+        &self,
+        dependency: &Dependency,
+        member: Option<&Member>,
+    ) -> DependencySource {
+        let declaration_dir = member.map_or(".", |member| member.path.as_str());
+        if let Some(path) = dependency.resolved_path(self.root, declaration_dir) {
+            return DependencySource::Path { path };
+        }
+        match &dependency.source {
+            DependencySource::Registry { source }
+                if source.as_deref() == Some("registry+crates-io") =>
+            {
+                DependencySource::Registry { source: None }
+            }
+            source => source.clone(),
+        }
+    }
 }
 
 impl Workspace {
+    pub(crate) fn dependency(&self, name: &str) -> Result<Option<Dependency>, String> {
+        let Some(value) = self.dependencies.get(name) else {
+            return Ok(None);
+        };
+        let dependency = parse_dependency(name, value, "workspace.dependencies")?;
+        if dependency.source == DependencySource::Workspace {
+            return Err(format!(
+                "Workspace dependency '{name}' cannot recursively inherit itself."
+            ));
+        }
+        Ok(Some(dependency))
+    }
+
     pub(crate) fn package_string(&self, field: &str) -> Result<Option<&str>, String> {
         let Some(package) = &self.package else {
             return Ok(None);
@@ -45,7 +82,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::cargo::{DependencySource, PreflightOutcome, run_for_standard_checks};
+    use crate::cargo::{PreflightOutcome, run_for_standard_checks};
 
     #[test]
     fn index_preserves_dependency_origins_and_versions_alongside_paths() {
@@ -90,7 +127,7 @@ direct = { path = 'child', package = 'resolved', version = '=1.2.3' }
                 assert_eq!(dependency.package, "resolved");
                 assert_eq!(dependency.workspace_inherited, inherited);
                 assert!(
-                    matches!(&dependency.source, DependencySource::Path { path } if path == "child")
+                    matches!(&dependency.source, DependencySource::Path { path } if path == Path::new("child"))
                 );
                 assert_eq!(
                     dependency
