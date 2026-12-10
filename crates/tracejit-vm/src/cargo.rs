@@ -108,7 +108,8 @@ pub fn run(root: &Path, root_display: String, params: &Value) -> Result<Prefligh
     run_inner(root, root_display, params, true)
 }
 
-pub(crate) fn run_for_check(
+/// Run the deterministic Cargo checks without inspecting Git state.
+pub fn run_for_check(
     root: &Path,
     root_display: String,
     params: &Value,
