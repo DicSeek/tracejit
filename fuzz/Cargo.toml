@@ -1,0 +1,32 @@
+[package]
+name = "tracejit-fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+resolver = "3"
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tracejit-vm = { path = "../crates/tracejit-vm", default-features = false, features = ["fuzzing"] }
+
+[[bin]]
+name = "cargo_manifest"
+path = "fuzz_targets/cargo_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "workflow_yaml"
+path = "fuzz_targets/workflow_yaml.rs"
+test = false
+doc = false
+bench = false
