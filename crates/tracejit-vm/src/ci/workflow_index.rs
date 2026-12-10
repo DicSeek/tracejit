@@ -22,14 +22,33 @@ pub(crate) struct Job {
 pub(crate) struct Step {
     pub(crate) number: usize,
     pub(crate) run: Option<String>,
-    #[allow(dead_code, reason = "Indexed for the MSRV policy")]
     pub(crate) toolchain_setup: Option<ToolchainSetup>,
 }
 
-#[allow(dead_code, reason = "Indexed for the MSRV policy")]
 pub(crate) struct ToolchainSetup {
     pub(crate) uses: String,
     pub(crate) toolchain: Option<Yaml>,
+}
+
+impl ToolchainSetup {
+    /// An explicit input takes precedence over a toolchain encoded in the action ref.
+    pub(crate) fn version_input(&self) -> Option<&str> {
+        if let Some(input) = &self.toolchain {
+            // An empty value also represents a present input of the wrong YAML type.
+            return Some(match input {
+                Yaml::String(value) | Yaml::Real(value) => value,
+                _ => "",
+            });
+        }
+        let (action, reference) = self.uses.split_once('@')?;
+        // Named channels and commit refs can accompany a separate MSRV step.
+        let version_ref = reference.split_once('.').is_some_and(|(major, _)| {
+            !major.is_empty() && major.bytes().all(|byte| byte.is_ascii_digit())
+        });
+        (action.eq_ignore_ascii_case("dtolnay/rust-toolchain")
+            && (version_ref || reference.contains("${{")))
+        .then_some(reference)
+    }
 }
 
 pub(super) enum LoadError {
@@ -166,9 +185,11 @@ fn toolchain_setup(step: &Yaml) -> Option<ToolchainSetup> {
     }
     Some(ToolchainSetup {
         uses: uses.into(),
-        toolchain: field(step, "with")
-            .and_then(|with| field(with, "toolchain"))
-            .cloned(),
+        toolchain: match field(step, "with") {
+            Some(with @ Yaml::Hash(_)) => field(with, "toolchain").cloned(),
+            Some(_) => Some(Yaml::BadValue),
+            None => None,
+        },
     })
 }
 
