@@ -59,6 +59,11 @@ pub(super) enum LoadError {
     },
 }
 
+pub(crate) struct ParseError {
+    problem: String,
+    remaining: &'static str,
+}
+
 impl WorkflowIndex {
     pub(super) fn load(fs: &mut ReadOnlyFs) -> Result<Self, LoadError> {
         let candidates = fs
@@ -79,7 +84,17 @@ impl WorkflowIndex {
             .map(|filename| {
                 let path = format!("{WORKFLOW_PREFIX}{filename}");
                 let contents = fs.read(&path).map_err(LoadError::Read)?;
-                parse(path, filename.into(), &contents)
+                let (triggers, jobs) =
+                    parse_workflow(&contents).map_err(|error| LoadError::Invalid {
+                        diagnostic: format!("{path} {}", error.problem),
+                        remaining: error.remaining,
+                    })?;
+                Ok(Workflow {
+                    path,
+                    filename: filename.into(),
+                    triggers,
+                    jobs,
+                })
             })
             .collect::<Result<_, _>>()?;
         Ok(Self { workflows })
@@ -95,9 +110,9 @@ impl WorkflowIndex {
     }
 }
 
-fn parse(path: String, filename: String, contents: &str) -> Result<Workflow, LoadError> {
-    let invalid = |problem: &str, remaining| LoadError::Invalid {
-        diagnostic: format!("{path} {problem}"),
+pub(crate) fn parse_workflow(contents: &str) -> Result<(Vec<String>, Vec<Job>), ParseError> {
+    let invalid = |problem: &str, remaining| ParseError {
+        problem: problem.into(),
         remaining,
     };
     let documents = YamlLoader::load_from_str(contents).map_err(|error| {
@@ -118,14 +133,10 @@ fn parse(path: String, filename: String, contents: &str) -> Result<Workflow, Loa
             "Inspect the workflow root mapping with the host.",
         ));
     };
-    let triggers = mapping.iter().find_map(|(key, value)| {
-        let is_on = match key {
-            Yaml::String(key) => key == "on",
-            Yaml::Boolean(value) => *value,
-            _ => false,
-        };
-        is_on.then(|| trigger_names(value))
-    });
+    // YAML 1.1 readers may represent the unquoted `on` key as boolean true.
+    let triggers = field(document, "on")
+        .or_else(|| mapping.get(&Yaml::Boolean(true)))
+        .and_then(trigger_names);
     let Some(triggers) = triggers else {
         return Err(invalid(
             "has no supported top-level 'on' trigger declaration.",
@@ -147,12 +158,7 @@ fn parse(path: String, filename: String, contents: &str) -> Result<Workflow, Loa
             })
         })
         .collect();
-    Ok(Workflow {
-        path,
-        filename,
-        triggers,
-        jobs,
-    })
+    Ok((triggers, jobs))
 }
 
 fn job_steps(job: &Yaml) -> Vec<Step> {
@@ -219,19 +225,17 @@ pub(super) fn sort_workflow_names(names: &mut [&str]) {
     names.sort_by_cached_key(|&name| (name.to_lowercase(), name));
 }
 
-fn trigger_names(value: &Yaml) -> Vec<String> {
+fn trigger_names(value: &Yaml) -> Option<Vec<String>> {
     match value {
-        Yaml::String(trigger) => vec![trigger.clone()],
+        Yaml::String(trigger) => Some(vec![trigger.clone()]),
         Yaml::Array(triggers) => triggers
             .iter()
-            .filter_map(string)
-            .map(str::to_owned)
+            .map(|trigger| string(trigger).map(str::to_owned))
             .collect(),
         Yaml::Hash(triggers) => triggers
             .keys()
-            .filter_map(string)
-            .map(str::to_owned)
+            .map(|trigger| string(trigger).map(str::to_owned))
             .collect(),
-        _ => vec![],
+        _ => None,
     }
 }

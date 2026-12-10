@@ -13,11 +13,15 @@ use crate::reader::{ReadError, ReadOnlyFs, has_glob_metacharacters};
 pub(crate) use index::WorkspaceIndex;
 
 #[derive(Debug, Deserialize)]
-struct Manifest {
+pub(crate) struct Manifest {
     workspace: Option<Workspace>,
     package: Option<Package>,
     #[serde(flatten)]
     tables: BTreeMap<String, toml::Value>,
+}
+
+pub(crate) fn parse_manifest(text: &str) -> Result<Manifest, toml::de::Error> {
+    toml::from_str(text)
 }
 
 #[derive(Debug, Deserialize)]
@@ -176,7 +180,7 @@ fn run_inner(
         }
         Err(error) => return Err(error.to_string()),
     };
-    let manifest: Manifest = match toml::from_str(&root_manifest) {
+    let manifest = match parse_manifest(&root_manifest) {
         Ok(manifest) => manifest,
         Err(error) => {
             return Ok(deopt(
@@ -256,7 +260,7 @@ fn run_inner(
                     ));
                 }
             };
-            parsed_member = match toml::from_str(&text) {
+            parsed_member = match parse_manifest(&text) {
                 Ok(manifest) => manifest,
                 Err(error) => {
                     return Ok(deopt(
@@ -415,7 +419,7 @@ fn run_inner(
                             .ensure_directory(&joined)
                             .and_then(|()| fs.read(&manifest_path))
                         {
-                            Ok(text) => match toml::from_str::<Manifest>(&text) {
+                            Ok(text) => match parse_manifest(&text) {
                                 Ok(external_manifest) => {
                                     external_manifest.package.and_then(|package| package.name)
                                 }
