@@ -31,10 +31,11 @@ Windows 上使用 `target\release\tracejit.exe`。通过 `check --workspace-root
 
 ## 仓库配置
 
-`tracejit init` 输出配置模板，可保存为工作区根目录下 UTF-8 编码的 `.tracejit.toml`。
+`tracejit init` 在工作区根目录创建可选的 `.tracejit.toml`。使用 `tracejit init --migrate`
+将 `.tracejit-ci.json` 中的 CI 设置和文本匹配规则复制到 TOML。
 默认预设 `rust-personal` 检查 Cargo 工作区元数据、依赖、锁文件、GPL-3.0-only 许可声明，
 以及 GitHub Actions 工作流的 `push` 和 `pull_request` 触发器。`ci.required_workflows`
-为空时自动发现工作流。`ci` 预设只运行工作流检查，`release` 预设还要求 Git 工作区干净。
+未设置时自动发现工作流。`ci` 预设只运行工作流检查，`release` 预设还要求 Git 工作区干净。
 `--preset` 可覆盖配置文件中的预设。
 
 ```toml
@@ -56,10 +57,15 @@ disable = []
 
 `tracejit hook` 输出调用 `tracejit check` 的 pre-push hook 内容。
 
+`tracejit stats` 汇总最近 30 天的本地运行记录。使用 `--days N` 可选择 1 至 365 天的
+统计范围。将 `TRACEJIT_STATS_PATH` 设为绝对路径可指定其他历史记录文件。
+
 ## MCP
 
 `tracejit serve` 通过 stdio 提供 `tracejit_check`。传入绝对路径 `workspace_root`，可选参数
-`checks` 为 `tracejit list` 所列的检查 ID 数组。参见 [Codex MCP 配置](docs/codex-mcp.toml)。
+`checks` 为 `tracejit list` 所列的检查 ID 数组。运行 `tracejit init --mcp codex` 或
+`tracejit init --mcp antigravity` 可输出对应客户端的配置片段。
+参见 [Codex MCP 配置](docs/codex-mcp.toml)。
 
 ## 研究归档
 

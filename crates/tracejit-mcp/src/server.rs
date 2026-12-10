@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tracejit_vm::check::check_workspace;
+use tracejit_vm::check::check_and_record;
+use tracejit_vm::stats::{RunRecorder, RunSource};
 
 #[cfg(feature = "experimental")]
 mod experimental;
@@ -11,6 +12,23 @@ mod experimental;
 pub use experimental::{serve_stdio, tool_definitions};
 
 pub fn serve_check_stdio(input: &mut impl BufRead, output: &mut impl Write) -> Result<(), String> {
+    serve_check(input, output, None)
+}
+
+/// Serve the default check tool with a caller-supplied local stats recorder.
+pub fn serve_check_stdio_with_recorder(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    recorder: &RunRecorder,
+) -> Result<(), String> {
+    serve_check(input, output, Some(recorder))
+}
+
+fn serve_check(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    recorder: Option<&RunRecorder>,
+) -> Result<(), String> {
     serve(
         input,
         output,
@@ -27,7 +45,7 @@ pub fn serve_check_stdio(input: &mut impl BufRead, output: &mut impl Write) -> R
                 "annotations": {"readOnlyHint": true, "openWorldHint": false}
             }])
         },
-        |(), name, arguments| check_tool_result(name, arguments),
+        |(), name, arguments| check_tool_result(name, arguments, recorder),
     )
 }
 
@@ -38,7 +56,7 @@ struct CheckRequest {
     checks: Option<Vec<String>>,
 }
 
-fn check_tool_result(name: &str, arguments: Value) -> Value {
+fn check_tool_result(name: &str, arguments: Value, recorder: Option<&RunRecorder>) -> Value {
     let result = (|| {
         if name != "tracejit_check" {
             return Err(format!("Unknown tool: {name}"));
@@ -48,8 +66,15 @@ fn check_tool_result(name: &str, arguments: Value) -> Value {
         if !request.workspace_root.is_absolute() {
             return Err("workspace_root must be an absolute path".into());
         }
-        check_workspace(&request.workspace_root, None, request.checks.as_deref())
-            .map_err(|error| error.to_string())
+        check_and_record(
+            &request.workspace_root,
+            None,
+            request.checks.as_deref(),
+            "check",
+            RunSource::Mcp,
+            recorder,
+        )
+        .map_err(|error| error.to_string())
     })();
     match result {
         Ok(report) => json!({

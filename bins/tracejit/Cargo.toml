@@ -36,6 +36,7 @@ clap.workspace = true
 serde = { workspace = true, optional = true }
 serde_json.workspace = true
 tempfile.workspace = true
+time.workspace = true
 toml.workspace = true
 tracejit-core = { path = "../../crates/tracejit-core", optional = true }
 tracejit-compiler = { path = "../../crates/tracejit-compiler", optional = true }

@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
-use tracejit_vm::check::{CiRule, GateCiOptions, resolve_gate_ci};
+use tracejit_vm::check::{CiRule, GateCiOptions, gate_check_group, resolve_gate_ci};
+use tracejit_vm::stats::{RunSource, RunStatus, record_run};
 use tracejit_vm::{cargo, ci, git};
 
 const PREFLIGHT: &str = "rust_workspace_preflight";
@@ -190,6 +192,7 @@ impl Evaluation {
 
 impl Gate {
     pub(crate) fn run(self) -> ExitCode {
+        let started = Instant::now();
         let (mode, workspace) = match &self.mode {
             Mode::Preflight { workspace, .. } => ("preflight", workspace),
             Mode::Release { workspace, .. } => ("release", workspace),
@@ -203,8 +206,8 @@ impl Gate {
                 Err(std::io::ErrorKind::NotADirectory.into())
             }
         });
-        let root = match root {
-            Ok(root) => root,
+        let (output, status, failed_ids) = match &root {
+            Ok(root) => self.evaluate(root, mode),
             Err(error) => {
                 let root = std::path::absolute(path).unwrap_or_else(|_| path.clone());
                 let error = format!("cannot open workspace directory: {error}");
@@ -217,9 +220,27 @@ impl Gate {
                         output["ci"] = Value::Null;
                     }
                 }
-                return emit(output, Status::Error);
+                (output, Status::Error, Vec::new())
             }
         };
+        let run_status = match status {
+            Status::Pass => RunStatus::Passed,
+            Status::Fail => RunStatus::Failed,
+            Status::Guard | Status::Error => RunStatus::Error,
+        };
+        record_run(
+            None,
+            root.as_deref().ok(),
+            mode,
+            RunSource::Gate,
+            run_status,
+            started.elapsed().as_millis(),
+            failed_ids,
+        );
+        emit(output, status)
+    }
+
+    fn evaluate(self, root: &Path, mode: &str) -> (Value, Status, Vec<&'static str>) {
         let (preflight, ci) = match self.mode {
             Mode::Preflight {
                 cargo,
@@ -229,7 +250,7 @@ impl Gate {
                 ..
             } => (
                 Some(preflight(
-                    &root,
+                    root,
                     cargo,
                     license,
                     require_clean,
@@ -237,7 +258,7 @@ impl Gate {
                 )),
                 None,
             ),
-            Mode::Ci { ci, .. } => (None, Some(evaluate_ci(&root, ci, false))),
+            Mode::Ci { ci, .. } => (None, Some(evaluate_ci(root, ci, false))),
             Mode::Release {
                 cargo,
                 license,
@@ -248,13 +269,13 @@ impl Gate {
                 ..
             } => (
                 Some(preflight(
-                    &root,
+                    root,
                     cargo,
                     (!any_license).then_some(license),
                     !allow_dirty,
                     false,
                 )),
-                (!skip_ci).then(|| evaluate_ci(&root, ci, true)),
+                (!skip_ci).then(|| evaluate_ci(root, ci, true)),
             ),
         };
         let status = preflight
@@ -263,6 +284,17 @@ impl Gate {
             .map(|result| result.status)
             .max()
             .unwrap_or(Status::Pass);
+        let failed_ids = if status == Status::Fail {
+            preflight
+                .iter()
+                .chain(&ci)
+                .filter_map(|result| result.summary["failed_checks"].as_array())
+                .flatten()
+                .filter_map(|check| gate_check_group(check["id"].as_str()?))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut output = json!({"mode": mode, "workspace_root": root.display().to_string()});
         if let Some(preflight) = &preflight {
             output["preflight"] = preflight.summary.clone();
@@ -286,7 +318,7 @@ impl Gate {
                 output["raw"] = raw;
             }
         }
-        emit(output, status)
+        (output, status, failed_ids)
     }
 }
 

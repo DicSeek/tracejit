@@ -12,6 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::reader::{ReadError, ReadOnlyFs};
+use crate::stats::{RunRecorder, RunSource, RunStatus, record_run};
 use crate::{cargo, ci, git};
 
 pub const CONFIG_FILE: &str = ".tracejit.toml";
@@ -51,6 +52,22 @@ pub fn check_ids() -> impl Iterator<Item = &'static str> {
         .map(|(id, _)| *id)
         .chain(CI_CHECKS.iter().map(|(id, _)| *id))
         .chain(std::iter::once(CLEAN_WORKTREE))
+}
+
+/// Map a native Gate check to its static group without retaining dynamic suffixes.
+pub fn gate_check_group(native_id: &str) -> Option<&'static str> {
+    match native_id {
+        "clean_worktree" => Some(CLEAN_WORKTREE),
+        "workflows_present" => Some(REQUIRED_WORKFLOWS),
+        _ => CARGO_CHECKS
+            .iter()
+            .find_map(|&(group, ids)| ids.contains(&native_id).then_some(group))
+            .or_else(|| {
+                CI_CHECKS
+                    .iter()
+                    .find_map(|&(group, prefix)| native_id.starts_with(prefix).then_some(group))
+            }),
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -279,29 +296,79 @@ pub fn check_workspace(
     preset_override: Option<Preset>,
     requested: Option<&[String]>,
 ) -> Result<CheckReport, CheckError> {
+    check_workspace_once(root, preset_override, requested, Instant::now()).1
+}
+
+/// Check a workspace once and record its outcome. `None` uses the per-user
+/// recorder. The report or error is returned unchanged if recording fails.
+pub fn check_and_record(
+    root: &Path,
+    preset_override: Option<Preset>,
+    requested: Option<&[String]>,
+    mode: &'static str,
+    source: RunSource,
+    recorder: Option<&RunRecorder>,
+) -> Result<CheckReport, CheckError> {
     let started = Instant::now();
-    let (root, mut fs) = open_workspace(root)?;
+    let (root, result) = check_workspace_once(root, preset_override, requested, started);
+    let (status, elapsed_ms) = match &result {
+        Ok(report) if report.passed() => (RunStatus::Passed, report.elapsed_ms),
+        Ok(report) => (RunStatus::Failed, report.elapsed_ms),
+        Err(_) => (RunStatus::Error, started.elapsed().as_millis()),
+    };
+    let failed = result
+        .iter()
+        .flat_map(|report| &report.results)
+        .filter(|check| !check.passed)
+        .map(|check| check.id);
+    record_run(
+        recorder,
+        root.as_deref(),
+        mode,
+        source,
+        status,
+        elapsed_ms,
+        failed,
+    );
+    result
+}
+
+fn check_workspace_once(
+    root: &Path,
+    preset_override: Option<Preset>,
+    requested: Option<&[String]>,
+    started: Instant,
+) -> (Option<PathBuf>, Result<CheckReport, CheckError>) {
+    match open_workspace(root) {
+        Ok((root, mut fs)) => {
+            let result = check_open_workspace(&root, &mut fs, preset_override, requested, started);
+            (Some(root), result)
+        }
+        Err(error) => (None, Err(error)),
+    }
+}
+
+fn check_open_workspace(
+    root: &Path,
+    fs: &mut ReadOnlyFs,
+    preset_override: Option<Preset>,
+    requested: Option<&[String]>,
+    started: Instant,
+) -> Result<CheckReport, CheckError> {
     let LoadedConfig {
         config,
         migration_notice,
         ..
-    } = load_workspace_config(&mut fs)?;
+    } = load_workspace_config(fs)?;
     let preset = preset_override.unwrap_or(config.preset);
     let selected = select_checks(&config, preset, requested)?;
 
     let root_display = root.display().to_string();
     let mut results = Vec::with_capacity(selected.len());
-    run_cargo_checks(&root, &root_display, &config, &selected, &mut results)?;
-    run_ci_checks(
-        &root,
-        &root_display,
-        &fs,
-        &config.ci,
-        &selected,
-        &mut results,
-    )?;
+    run_cargo_checks(root, &root_display, &config, &selected, &mut results)?;
+    run_ci_checks(root, &root_display, fs, &config.ci, &selected, &mut results)?;
     if selected.contains(CLEAN_WORKTREE) {
-        let clean = git::clean_worktree(&root)
+        let clean = git::clean_worktree(root)
             .map_err(|error| CheckError::Unavailable(CLEAN_WORKTREE, error))?;
         let mut result = CheckResult::new(CLEAN_WORKTREE);
         if !clean {

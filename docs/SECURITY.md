@@ -6,6 +6,13 @@ paths, a 4 MiB per-file limit, bounded traversal and symlink rejection. Default
 preset reads Git state using repository-local Git configuration and refuses
 repositories with configured Git filters or submodules.
 
+The CLI, native Gate, and default MCP check tool append run metadata to a local
+per-user history file. Records include the canonical workspace path when
+available, UTC time, source, mode, outcome, elapsed time, and static failed
+check IDs. The adapters retain diagnostics, literal rule text, and raw arguments
+only in their ordinary execution paths. The history file and its location stay
+local to the host, and `tracejit stats` reads it for the local summary.
+
 The experimental runtime uses `gix` to discover and verify the Git worktree root.
 SQLite opens the configured local data store. Private master keys are generated using the
 operating system CSPRNG, stored separately from the database, and protected by
