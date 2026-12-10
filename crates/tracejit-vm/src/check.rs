@@ -14,10 +14,10 @@ use serde_json::{Value, json};
 use crate::reader::{ReadError, ReadOnlyFs};
 use crate::{cargo, ci, git};
 
-const CONFIG_FILE: &str = ".tracejit.toml";
-const LEGACY_CONFIG_FILE: &str = ".tracejit-ci.json";
+pub const CONFIG_FILE: &str = ".tracejit.toml";
+pub const LEGACY_CONFIG_FILE: &str = ".tracejit-ci.json";
 const MIGRATION_NOTICE: &str =
-    "Migrate .tracejit-ci.json to .tracejit.toml with the template from tracejit init.";
+    "Migrate .tracejit-ci.json to .tracejit.toml with tracejit init --migrate.";
 const CLEAN_WORKTREE: &str = "git.clean_worktree";
 const REQUIRED_WORKFLOWS: &str = "ci.required_workflows";
 const REQUIRED_TRIGGERS: &str = "ci.required_triggers";
@@ -380,6 +380,52 @@ fn open_workspace(root: &Path) -> Result<(PathBuf, ReadOnlyFs), CheckError> {
     Ok((root, fs))
 }
 
+pub struct MigrationInput {
+    pub existing: Option<CheckConfig>,
+    pub legacy_ci: Option<CiConfig>,
+}
+
+/// Read and validate both migration inputs independently, preserving absent CI arrays.
+pub fn load_migration_input(fs: &mut ReadOnlyFs) -> Result<MigrationInput, CheckError> {
+    let input = read_config_files(fs)?;
+    if let Some(config) = &input.existing {
+        validate_config(config)?;
+    }
+    if let Some(ci) = &input.legacy_ci {
+        validate_ci_config(ci)?;
+    }
+    Ok(input)
+}
+
+/// Read a TOML config within the workspace and apply the check configuration schema.
+pub fn read_check_config(fs: &mut ReadOnlyFs, path: &str) -> Result<CheckConfig, CheckError> {
+    let config = read_toml_config(fs, path)?;
+    validate_config(&config)?;
+    Ok(config)
+}
+
+fn read_toml_config(fs: &mut ReadOnlyFs, path: &str) -> Result<CheckConfig, CheckError> {
+    let text = fs.read_untracked(path).map_err(invalid_config)?;
+    toml::from_str(&text).map_err(invalid_toml)
+}
+
+fn read_config_files(fs: &mut ReadOnlyFs) -> Result<MigrationInput, CheckError> {
+    let existing = fs
+        .exists(CONFIG_FILE)
+        .map_err(invalid_config)?
+        .then(|| read_toml_config(fs, CONFIG_FILE))
+        .transpose()?;
+    let legacy_ci = fs
+        .exists(LEGACY_CONFIG_FILE)
+        .map_err(invalid_config)?
+        .then(|| load_legacy_ci(fs, LEGACY_CONFIG_FILE))
+        .transpose()?;
+    Ok(MigrationInput {
+        existing,
+        legacy_ci,
+    })
+}
+
 #[derive(Default)]
 struct LoadedConfig {
     config: CheckConfig,
@@ -388,14 +434,16 @@ struct LoadedConfig {
 }
 
 fn load_workspace_config(fs: &mut ReadOnlyFs) -> Result<LoadedConfig, CheckError> {
+    let MigrationInput {
+        existing,
+        legacy_ci,
+    } = read_config_files(fs)?;
     let mut loaded = LoadedConfig::default();
-    if fs.exists(CONFIG_FILE).map_err(invalid_config)? {
-        let text = fs.read_untracked(CONFIG_FILE).map_err(invalid_config)?;
-        loaded.config = toml::from_str(&text).map_err(invalid_toml)?;
+    if let Some(config) = existing {
+        loaded.config = config;
         loaded.source = Some(CONFIG_FILE);
     }
-    if fs.exists(LEGACY_CONFIG_FILE).map_err(invalid_config)? {
-        let legacy_ci = load_legacy_ci(fs, LEGACY_CONFIG_FILE)?;
+    if let Some(legacy_ci) = legacy_ci {
         if loaded.source.is_none() {
             loaded.config.ci = legacy_ci;
             loaded.source = Some(LEGACY_CONFIG_FILE);
@@ -423,11 +471,7 @@ fn load_params_file(path: &Path) -> Result<CiConfig, CheckError> {
     // Use the explicit file's parent as the read boundary, including for absolute paths.
     let mut fs = ReadOnlyFs::open(parent).map_err(invalid_config)?;
     let config = load_legacy_ci(&mut fs, filename)?;
-    validate_ci_fields(
-        config.required_workflows.as_deref().unwrap_or_default(),
-        config.required_triggers.as_deref().unwrap_or_default(),
-        &config.rules,
-    )?;
+    validate_ci_config(&config)?;
     Ok(config)
 }
 
@@ -521,17 +565,21 @@ fn validate_config(config: &CheckConfig) -> Result<(), CheckError> {
             "license.spdx must be a non-empty, single-line value".into(),
         ));
     }
-    for id in &config.checks.disable {
+    for (index, id) in config.checks.disable.iter().enumerate() {
         if !check_ids().any(|known| known == id) {
             return Err(CheckError::InvalidConfig(format!(
-                "unknown check ID {id:?} in checks.disable"
+                "unknown check ID at checks.disable[{index}]"
             )));
         }
     }
+    validate_ci_config(&config.ci)
+}
+
+fn validate_ci_config(config: &CiConfig) -> Result<(), CheckError> {
     validate_ci_fields(
-        config.ci.required_workflows.as_deref().unwrap_or_default(),
-        config.ci.required_triggers.as_deref().unwrap_or_default(),
-        &config.ci.rules,
+        config.required_workflows.as_deref().unwrap_or_default(),
+        config.required_triggers.as_deref().unwrap_or_default(),
+        &config.rules,
     )
 }
 
@@ -540,13 +588,13 @@ fn validate_ci_fields(
     required_triggers: &[String],
     rules: &[CiRule],
 ) -> Result<(), CheckError> {
-    for name in required_workflows {
+    for (index, name) in required_workflows.iter().enumerate() {
         if name.contains(['/', '\\', ':'])
             || name.contains(char::is_control)
             || !ci::has_workflow_extension(name)
         {
             return Err(CheckError::InvalidConfig(format!(
-                "expected a .yml or .yaml workflow filename, got {name:?}"
+                "ci.required_workflows[{index}] must be a .yml or .yaml workflow filename"
             )));
         }
     }
@@ -562,7 +610,7 @@ fn validate_ci_fields(
 
 fn validate_ci_rules(rules: &[CiRule]) -> Result<(), CheckError> {
     let mut ids = BTreeSet::new();
-    for rule in rules {
+    for (index, rule) in rules.iter().enumerate() {
         if rule.id.is_empty()
             || !rule
                 .id
@@ -570,14 +618,12 @@ fn validate_ci_rules(rules: &[CiRule]) -> Result<(), CheckError> {
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
         {
             return Err(CheckError::InvalidConfig(format!(
-                "ci.rules ID {:?} must be non-empty and use only ASCII letters, digits, '_', '-', or '.'",
-                rule.id
+                "ci.rules ID at index {index} must be non-empty and use only ASCII letters, digits, '_', '-', or '.'"
             )));
         }
         if !ids.insert(rule.id.as_str()) {
             return Err(CheckError::InvalidConfig(format!(
-                "duplicate ci.rules ID {:?}",
-                rule.id
+                "duplicate ci.rules ID at index {index}"
             )));
         }
         if rule.file.contains(['\\', ':'])
@@ -588,14 +634,12 @@ fn validate_ci_rules(rules: &[CiRule]) -> Result<(), CheckError> {
                 .any(|component| matches!(component, "" | "." | ".."))
         {
             return Err(CheckError::InvalidConfig(format!(
-                "ci.rules entry {:?} has a noncanonical file path {:?}",
-                rule.id, rule.file
+                "ci.rules[{index}].file has a noncanonical file path"
             )));
         }
         if rule.contains.is_empty() && rule.not_contains.is_empty() {
             return Err(CheckError::InvalidConfig(format!(
-                "ci.rules entry {:?} requires at least one contains or not_contains needle",
-                rule.id
+                "ci.rules[{index}] requires at least one contains or not_contains needle"
             )));
         }
         for (field, needles) in [
@@ -607,8 +651,7 @@ fn validate_ci_rules(rules: &[CiRule]) -> Result<(), CheckError> {
                 .any(|needle| needle.trim().is_empty() || needle.contains(char::is_control))
             {
                 return Err(CheckError::InvalidConfig(format!(
-                    "ci.rules entry {:?} requires non-blank {field} needles without control characters",
-                    rule.id
+                    "ci.rules[{index}] requires non-blank {field} needles without control characters"
                 )));
             }
         }
@@ -1015,7 +1058,7 @@ disable = ["git.clean_worktree"]
         assert!(matches!(
             validate_rule_config(vec![ci_rule("test", "ci.yml"), ci_rule("test", "other.yml")]),
             Err(CheckError::InvalidConfig(message))
-                if message.contains("duplicate ci.rules ID \"test\"")
+                if message.contains("duplicate ci.rules ID at index 1")
         ));
     }
 
@@ -1099,7 +1142,8 @@ disable = ["git.clean_worktree"]
                 (Ok(()), None) => {}
                 (Err(CheckError::InvalidConfig(message)), Some(expected)) => {
                     assert!(message.contains(expected), "case {index}: {message}");
-                    assert!(message.contains("\"test\""), "case {index}: {message}");
+                    assert!(message.contains("ci.rules[0]"), "case {index}: {message}");
+                    assert!(!message.contains("\"test\""), "case {index}: {message}");
                     assert!(!message.contains("private content"), "case {index}");
                 }
                 (result, _) => panic!("case {index}: expected {expected_error:?}, got {result:?}"),
