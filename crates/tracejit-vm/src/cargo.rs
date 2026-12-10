@@ -1142,14 +1142,12 @@ fn strip_workspace_prefix<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
     }
     #[cfg(windows)]
     {
-        // Windows declarations can spell the root with different casing.
-        // Confirm the root directory before accepting a differently cased prefix.
-        let root_folded = root.to_str()?.to_lowercase();
+        // Windows paths can refer to the same directory with different casing or 8.3 aliases.
+        let root = normalize_path(&root.canonicalize().ok()?);
         for ancestor in path.ancestors() {
-            if ancestor.to_str()?.to_lowercase() == root_folded
-                && ancestor
-                    .canonicalize()
-                    .is_ok_and(|directory| normalize_path(&directory) == root)
+            if ancestor
+                .canonicalize()
+                .is_ok_and(|directory| normalize_path(&directory) == root)
             {
                 return path.strip_prefix(ancestor).ok();
             }

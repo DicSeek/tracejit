@@ -207,6 +207,90 @@ target_dep = { path = "../../lib/target-dep" }
     assert_eq!(external[1]["package"], "outside");
 }
 
+#[cfg(windows)]
+#[test]
+fn workspace_members_resolve_windows_short_paths_and_mixed_case() {
+    use std::os::windows::process::CommandExt;
+    use tracejit_vm::cargo::run_for_check;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("Mixed Case Workspace");
+    write_package(&root, "local", "local", "");
+    write_package(fixture.path(), "outside", "outside", "");
+    let canonical_root = root.canonicalize().unwrap();
+    let outside = serde_json::to_string(&fixture.path().join("outside")).unwrap();
+
+    let assert_members = |workspace_root: &Path, dependency_root: &Path| {
+        let local = serde_json::to_string(&dependency_root.join("local")).unwrap();
+        write_package(
+            &root,
+            ".",
+            "root",
+            &format!(
+                "[workspace]\n[dependencies]\nlocal = {{ path = {local} }}\n\
+                 outside = {{ path = {outside} }}\n"
+            ),
+        );
+        let PreflightOutcome::Report { report, .. } = run_for_check(
+            workspace_root,
+            workspace_root.display().to_string(),
+            &json!({"require_lockfile": false}),
+        )
+        .unwrap() else {
+            panic!("expected a preflight report for {workspace_root:?}");
+        };
+        let members = report["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|member| member["name"].as_str().unwrap())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            members,
+            BTreeSet::from(["local", "root"]),
+            "workspace root {workspace_root:?}, dependency root {dependency_root:?}"
+        );
+        let external = report["dependencies"]["external"].as_array().unwrap();
+        assert_eq!(external.len(), 1);
+        assert_eq!(external[0]["package"], "outside");
+        assert_eq!(external[0]["evidence"]["status"], "outside_workspace");
+    };
+
+    let mixed_case_root = canonical_root.with_file_name("mIxEd cAsE wOrKsPaCe");
+    assert_members(&canonical_root, &mixed_case_root);
+
+    let output = Command::new("cmd.exe")
+        .args(["/D", "/E:ON", "/U", "/C"])
+        .raw_arg("for %I in (.) do @echo %~sI")
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let (stdout, remainder) = output.stdout.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    let short_root = stdout
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
+        .collect::<Vec<_>>();
+    let short_root = String::from_utf16(&short_root).unwrap();
+    let short_root = Path::new(short_root.trim_end_matches(['\r', '\n']));
+    assert_eq!(short_root.canonicalize().unwrap(), canonical_root);
+    // Skip the drive prefix because canonicalize returns a verbatim path.
+    if short_root
+        .components()
+        .zip(canonical_root.components())
+        .skip(1)
+        .all(|(short, long)| short.as_os_str().eq_ignore_ascii_case(long.as_os_str()))
+    {
+        eprintln!("8.3 alias unavailable for {}", root.display());
+        return;
+    }
+
+    assert_members(&canonical_root, short_root);
+    assert_members(short_root, &canonical_root);
+}
+
 #[test]
 fn root_member_pattern_matches_cargo_for_an_excluded_path_dependency() {
     let fixture = tempfile::tempdir().unwrap();
