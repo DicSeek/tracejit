@@ -2631,6 +2631,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "time",
  "toml",
  "tracejit-core",
  "yaml-rust2",
