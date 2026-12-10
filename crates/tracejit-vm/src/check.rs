@@ -313,7 +313,7 @@ fn validate_config(config: &CheckConfig) -> Result<(), CheckError> {
     for name in config.ci.required_workflows.as_deref().unwrap_or_default() {
         if name.contains(['/', '\\', ':'])
             || name.contains(char::is_control)
-            || !(name.ends_with(".yml") || name.ends_with(".yaml"))
+            || !ci::has_workflow_extension(name)
         {
             return Err(CheckError::InvalidConfig(format!(
                 "expected a .yml or .yaml workflow filename, got {name:?}"
@@ -593,6 +593,35 @@ mod tests {
         ] {
             let error = toml::from_str::<CheckConfig>(input).unwrap_err();
             assert!(error.message().contains("invalid type"), "{error}");
+        }
+    }
+
+    #[test]
+    fn config_validates_required_workflow_extensions() {
+        let validate = |name: &str| {
+            validate_config(&CheckConfig {
+                ci: CiConfig {
+                    required_workflows: Some(vec![name.into()]),
+                    ..CiConfig::default()
+                },
+                ..CheckConfig::default()
+            })
+        };
+        for name in ["build.YML", "build.Yaml", "build.yAmL", "build.yaml"] {
+            validate(name).unwrap();
+        }
+        for name in [
+            "",
+            "build.yml.bak",
+            "sub/build.YML",
+            r"sub\build.Yaml",
+            "C:build.YML",
+            "build\t.YML",
+        ] {
+            assert!(
+                matches!(validate(name), Err(CheckError::InvalidConfig(_))),
+                "{name:?}"
+            );
         }
     }
 
