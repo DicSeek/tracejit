@@ -1,0 +1,216 @@
+use yaml_rust2::{Yaml, YamlLoader};
+
+use super::WORKFLOW_PREFIX;
+use crate::reader::{ReadError, ReadOnlyFs};
+
+pub(crate) struct WorkflowIndex {
+    pub(crate) workflows: Vec<Workflow>,
+}
+
+pub(crate) struct Workflow {
+    pub(crate) path: String,
+    pub(crate) filename: String,
+    pub(crate) triggers: Vec<String>,
+    pub(crate) jobs: Vec<Job>,
+}
+
+pub(crate) struct Job {
+    pub(crate) id: String,
+    pub(crate) steps: Vec<Step>,
+}
+
+pub(crate) struct Step {
+    pub(crate) number: usize,
+    pub(crate) run: Option<String>,
+    #[allow(dead_code, reason = "Indexed for the MSRV policy")]
+    pub(crate) toolchain_setup: Option<ToolchainSetup>,
+}
+
+#[allow(dead_code, reason = "Indexed for the MSRV policy")]
+pub(crate) struct ToolchainSetup {
+    pub(crate) uses: String,
+    pub(crate) toolchain: Option<Yaml>,
+}
+
+pub(super) enum LoadError {
+    Read(ReadError),
+    Invalid {
+        diagnostic: String,
+        remaining: &'static str,
+    },
+}
+
+impl WorkflowIndex {
+    pub(super) fn load(fs: &mut ReadOnlyFs) -> Result<Self, LoadError> {
+        let candidates = fs
+            .glob(&[
+                format!("{WORKFLOW_PREFIX}*.[yY][mM][lL]"),
+                format!("{WORKFLOW_PREFIX}*.[yY][aA][mM][lL]"),
+            ])
+            .map_err(LoadError::Read)?;
+        // The shared glob walker can match across path separators.
+        let mut filenames: Vec<_> = candidates
+            .iter()
+            .filter_map(|path| path.strip_prefix(WORKFLOW_PREFIX))
+            .filter(|filename| !filename.contains('/'))
+            .collect();
+        sort_workflow_names(&mut filenames);
+        let workflows = filenames
+            .into_iter()
+            .map(|filename| {
+                let path = format!("{WORKFLOW_PREFIX}{filename}");
+                let contents = fs.read(&path).map_err(LoadError::Read)?;
+                parse(path, filename.into(), &contents)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { workflows })
+    }
+
+    pub(crate) fn scoped<'a>(
+        &'a self,
+        required: &'a [String],
+    ) -> impl Iterator<Item = &'a Workflow> {
+        self.workflows
+            .iter()
+            .filter(move |workflow| required.is_empty() || required.contains(&workflow.filename))
+    }
+}
+
+fn parse(path: String, filename: String, contents: &str) -> Result<Workflow, LoadError> {
+    let invalid = |problem: &str, remaining| LoadError::Invalid {
+        diagnostic: format!("{path} {problem}"),
+        remaining,
+    };
+    let documents = YamlLoader::load_from_str(contents).map_err(|error| {
+        invalid(
+            &format!("is not valid YAML: {error}"),
+            "Diagnose the invalid workflow YAML with the host.",
+        )
+    })?;
+    let [document] = documents.as_slice() else {
+        return Err(invalid(
+            "must contain exactly one YAML document.",
+            "Inspect the workflow YAML structure with the host.",
+        ));
+    };
+    let Yaml::Hash(mapping) = document else {
+        return Err(invalid(
+            "must have a YAML mapping at the document root.",
+            "Inspect the workflow root mapping with the host.",
+        ));
+    };
+    let triggers = mapping.iter().find_map(|(key, value)| {
+        let is_on = match key {
+            Yaml::String(key) => key == "on",
+            Yaml::Boolean(value) => *value,
+            _ => false,
+        };
+        is_on.then(|| trigger_names(value))
+    });
+    let Some(triggers) = triggers else {
+        return Err(invalid(
+            "has no supported top-level 'on' trigger declaration.",
+            "Inspect workflow trigger syntax with the host.",
+        ));
+    };
+    let Some(Yaml::Hash(jobs)) = field(document, "jobs") else {
+        return Err(invalid(
+            "has no top-level jobs mapping.",
+            "Inspect workflow job syntax with the host.",
+        ));
+    };
+    let jobs = jobs
+        .iter()
+        .filter_map(|(id, job)| {
+            Some(Job {
+                id: string(id)?.into(),
+                steps: job_steps(job),
+            })
+        })
+        .collect();
+    Ok(Workflow {
+        path,
+        filename,
+        triggers,
+        jobs,
+    })
+}
+
+fn job_steps(job: &Yaml) -> Vec<Step> {
+    let Some(Yaml::Array(steps)) = field(job, "steps") else {
+        return Vec::new();
+    };
+    steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| Step {
+            number: index + 1,
+            run: field(step, "run").and_then(string).map(str::to_owned),
+            toolchain_setup: toolchain_setup(step),
+        })
+        .collect()
+}
+
+fn toolchain_setup(step: &Yaml) -> Option<ToolchainSetup> {
+    let uses = string(field(step, "uses")?)?;
+    let (action, reference) = uses.split_once('@')?;
+    if reference.is_empty()
+        || ![
+            "dtolnay/rust-toolchain",
+            "actions-rust-lang/setup-rust-toolchain",
+        ]
+        .iter()
+        .any(|name| action.eq_ignore_ascii_case(name))
+    {
+        return None;
+    }
+    Some(ToolchainSetup {
+        uses: uses.into(),
+        toolchain: field(step, "with")
+            .and_then(|with| field(with, "toolchain"))
+            .cloned(),
+    })
+}
+
+fn field<'a>(node: &'a Yaml, key: &str) -> Option<&'a Yaml> {
+    let Yaml::Hash(mapping) = node else {
+        return None;
+    };
+    mapping
+        .iter()
+        .find_map(|(name, value)| (string(name) == Some(key)).then_some(value))
+}
+
+fn string(node: &Yaml) -> Option<&str> {
+    match node {
+        Yaml::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+pub(crate) fn has_workflow_extension(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        extension.eq_ignore_ascii_case("yml") || extension.eq_ignore_ascii_case("yaml")
+    })
+}
+
+pub(super) fn sort_workflow_names(names: &mut [&str]) {
+    names.sort_by_cached_key(|&name| (name.to_lowercase(), name));
+}
+
+fn trigger_names(value: &Yaml) -> Vec<String> {
+    match value {
+        Yaml::String(trigger) => vec![trigger.clone()],
+        Yaml::Array(triggers) => triggers
+            .iter()
+            .filter_map(string)
+            .map(str::to_owned)
+            .collect(),
+        Yaml::Hash(triggers) => triggers
+            .keys()
+            .filter_map(string)
+            .map(str::to_owned)
+            .collect(),
+        _ => vec![],
+    }
+}
