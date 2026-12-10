@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, is_separator};
 
 use cap_std::fs::{Dir, Metadata};
 use cap_std::fs_utf8::Dir as Utf8Dir;
@@ -96,11 +96,8 @@ impl ReadOnlyFs {
         path: &str,
         remaining: &mut u64,
     ) -> Result<Vec<u8>, ReadError> {
-        if let Some((parent, _)) = path.rsplit_once('/') {
-            if parent.split('/').count() > MAX_DIRECTORY_DEPTH {
-                return Err(ReadError::UnsafePath(path.into()));
-            }
-            self.ensure_directory(parent)?;
+        if path.matches(is_separator).count() > MAX_DIRECTORY_DEPTH {
+            return Err(ReadError::UnsafePath(path.into()));
         }
         let limit = MAX_FILE_BYTES.min(*remaining);
         self.check_file(path, limit)?;
@@ -122,23 +119,26 @@ impl ReadOnlyFs {
     }
 
     fn check_file(&self, path: &str, limit: u64) -> Result<(), ReadError> {
+        check_read_metadata(path, limit, &self.path_metadata(path)?)
+    }
+
+    fn path_metadata(&self, path: &str) -> Result<Metadata, ReadError> {
         reject_path(path)?;
-        let metadata = self
-            .directory
+        // symlink_metadata checks the final component. Check the ancestors first.
+        if let Some((parent, _)) = path.rsplit_once(is_separator) {
+            self.ensure_directory(parent)?;
+        }
+        self.directory
             .symlink_metadata(path)
-            .map_err(|source| map_io(path, source))?;
-        check_read_metadata(path, limit, &metadata)
+            .map_err(|source| map_io(path, source))
     }
 
     pub fn exists(&self, path: &str) -> Result<bool, ReadError> {
-        reject_path(path)?;
-        match self.directory.symlink_metadata(path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                Err(ReadError::UnsafePath(path.into()))
-            }
+        match self.path_metadata(path) {
+            Ok(metadata) if is_link(&metadata) => Err(ReadError::UnsafePath(path.into())),
             Ok(_) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(source) => Err(map_io(path, source)),
+            Err(ReadError::NotFound(_)) => Ok(false),
+            Err(error) => Err(error),
         }
     }
 
@@ -147,7 +147,7 @@ impl ReadOnlyFs {
         // Check each prefix so a member reached by a literal path or dependency
         // has the same symlink boundary as a member reached by a glob.
         for end in path
-            .match_indices('/')
+            .match_indices(is_separator)
             .map(|(end, _)| end)
             .chain(std::iter::once(path.len()))
         {
@@ -386,7 +386,7 @@ fn reject_path(path: &str) -> Result<(), ReadError> {
     if path.is_empty()
         || path.starts_with('/')
         || path.starts_with('\\')
-        || path.contains(':')
+        || path.contains([':', '\0'])
         || path
             .split(['/', '\\'])
             .any(|part| part == ".." || part.is_empty())
@@ -444,6 +444,9 @@ pub fn digest_rows<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> String
     }
     format!("{:x}", hasher.finalize())
 }
+
+#[cfg(test)]
+mod path_properties;
 
 #[cfg(test)]
 mod tests {
