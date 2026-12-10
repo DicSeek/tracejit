@@ -1,0 +1,6 @@
+on: push
+jobs:
+  example:
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'

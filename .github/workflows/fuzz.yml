@@ -1,0 +1,64 @@
+name: parser-fuzz
+
+on:
+  schedule:
+    - cron: '17 19 * * 0'
+  workflow_dispatch:
+    inputs:
+      smoke_only:
+        description: Build both targets and run 100 iterations per target
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  FUZZ_TOOLCHAIN: nightly-2026-11-26
+  CARGO_FUZZ_VERSION: '0.13.2'
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [cargo_manifest, workflow_yaml]
+    env:
+      FUZZ_TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned nightly and cargo-fuzz
+        run: |
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+          cargo +"$FUZZ_TOOLCHAIN" install cargo-fuzz --version "=$CARGO_FUZZ_VERSION" --locked
+      - name: Verify fuzz lockfile
+        run: cargo +"$FUZZ_TOOLCHAIN" metadata --manifest-path fuzz/Cargo.toml --locked --format-version 1 > /dev/null
+      - name: Build fuzz target
+        run: cargo +"$FUZZ_TOOLCHAIN" fuzz build "$FUZZ_TARGET"
+      - name: Run smoke test and fuzz campaign
+        env:
+          SMOKE_ONLY: ${{ inputs.smoke_only }}
+        run: |
+          corpus="fuzz/corpus/$FUZZ_TARGET"
+          mkdir -p "$corpus"
+          args=("$FUZZ_TARGET" "$corpus" "fuzz/seeds/$FUZZ_TARGET" -- -timeout=5 -rss_limit_mb=2048 -max_len=65536)
+          cargo +"$FUZZ_TOOLCHAIN" fuzz run "${args[@]}" -runs=100
+          if [[ "$SMOKE_ONLY" != true ]]; then
+            cargo +"$FUZZ_TOOLCHAIN" fuzz run "${args[@]}" -max_total_time=300
+          fi
+      - name: Check for fuzz lockfile changes
+        run: git diff --exit-code -- fuzz/Cargo.lock
+      - name: Upload failing inputs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: parser-fuzz-${{ matrix.target }}-${{ github.run_attempt }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore
+          retention-days: 14
