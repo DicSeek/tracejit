@@ -4,6 +4,7 @@ mod dep_drift;
 mod license_text_present;
 mod locked_flag;
 mod msrv_consistency;
+mod no_large_or_secret_files;
 mod path_dep_publishable;
 mod workspace_inherit;
 
@@ -26,16 +27,15 @@ pub const CONFIG_FILE: &str = ".tracejit.toml";
 pub const LEGACY_CONFIG_FILE: &str = ".tracejit-ci.json";
 const MIGRATION_NOTICE: &str =
     "Migrate .tracejit-ci.json to .tracejit.toml with tracejit init --migrate.";
+const LOCKFILE: &str = "cargo.lockfile";
+const LOCKFILE_PATH: &str = "Cargo.lock";
 const CLEAN_WORKTREE: &str = "git.clean_worktree";
 const REQUIRED_WORKFLOWS: &str = "ci.required_workflows";
 const REQUIRED_TRIGGERS: &str = "ci.required_triggers";
 const LITERAL_RULES: &str = "ci.literal_rules";
 const WORKFLOW_DIR: &str = ".github/workflows";
 const CARGO_CHECKS: &[(&str, &[&str])] = &[
-    (
-        "cargo.lockfile",
-        &["lockfile_present", "lockfile_consistency"],
-    ),
+    (LOCKFILE, &["lockfile_present", "lockfile_consistency"]),
     (
         "cargo.preflight",
         &[
@@ -65,7 +65,11 @@ pub fn check_ids() -> impl Iterator<Item = &'static str> {
             path_dep_publishable::ID,
         ])
         .chain(CI_CHECKS.iter().map(|(id, _)| *id))
-        .chain([locked_flag::ID, CLEAN_WORKTREE])
+        .chain([
+            locked_flag::ID,
+            CLEAN_WORKTREE,
+            no_large_or_secret_files::ID,
+        ])
 }
 
 /// Map a native Gate check to its static group without retaining dynamic suffixes.
@@ -382,6 +386,39 @@ fn check_open_workspace(
     let root_display = root.display().to_string();
     let mut results = Vec::with_capacity(selected.len());
     let msrv = run_cargo_checks(root, &root_display, &config, &selected, &mut results)?;
+    let scan_files = selected.contains(no_large_or_secret_files::ID);
+    let lockfile = results
+        .iter_mut()
+        .find(|result| result.id == LOCKFILE && config.cargo.require_lockfile);
+    let lockfile = match lockfile {
+        Some(result)
+            if fs
+                .exists(LOCKFILE_PATH)
+                .map_err(|error| CheckError::Unavailable(LOCKFILE, error.to_string()))? =>
+        {
+            Some(result)
+        }
+        _ => None,
+    };
+    if scan_files || lockfile.is_some() {
+        let id = if scan_files {
+            no_large_or_secret_files::ID
+        } else {
+            LOCKFILE
+        };
+        let index =
+            git::worktree_index(root).map_err(|error| CheckError::Unavailable(id, error))?;
+        if let Some(result) = lockfile
+            && index
+                .as_ref()
+                .is_some_and(|index| !git::tracks_regular_file(index, LOCKFILE_PATH))
+        {
+            result.fail("Cargo.lock must be tracked as a regular file in the Git index.");
+        }
+        if scan_files {
+            results.push(no_large_or_secret_files::run(fs, index.as_ref()));
+        }
+    }
     if selected.contains(license_text_present::ID) {
         results.push(license_text_present::run(fs, &config.license.spdx)?);
     }

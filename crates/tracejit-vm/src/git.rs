@@ -1,11 +1,18 @@
 use std::fs::{self, Metadata};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
+use gix::index::{
+    State, decode,
+    entry::{Flags, Mode, Stage},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::reader::sha256;
+
+const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_INDEX_ALLOCATION_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GitState {
@@ -122,6 +129,91 @@ pub fn clean_worktree(root: &Path) -> Result<bool, String> {
     Ok(worktree_changes(&repository)?.is_empty())
 }
 
+/// Read the supplied root's index. No `.git` at the root means an exported workspace.
+pub(crate) fn worktree_index(root: &Path) -> Result<Option<State>, String> {
+    let dot_git = root.join(".git");
+    let metadata = match fs::symlink_metadata(&dot_git) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Unable to inspect the workspace Git entry.".into()),
+    };
+    let repo = open_verified_worktree(root, dot_git, &metadata, gix::open::Options::isolated())
+        .map_err(|_| "Unable to verify the workspace Git worktree root.")?;
+    // Use the private index of this worktree, including for linked worktrees.
+    // Repository configuration can redirect `Repository::index_path()`.
+    let path = repo.git_dir().join("index");
+    let hash = repo.object_hash();
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return if repo.head().is_ok_and(|head| head.is_unborn()) {
+                Ok(Some(State::new(hash)))
+            } else {
+                Err("The Git worktree index is missing.".into())
+            };
+        }
+        Err(_) => return Err("Unable to inspect the Git worktree index.".into()),
+    };
+    reject_git_link(&path, &metadata)?;
+    if !metadata.is_file() {
+        return Err("The Git worktree index must be a regular file.".into());
+    }
+    let size_error = || format!("The Git worktree index exceeds {MAX_INDEX_BYTES} bytes.");
+    if metadata.len() > MAX_INDEX_BYTES as u64 {
+        return Err(size_error());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
+    fs::File::open(path)
+        .and_then(|file| {
+            file.take(MAX_INDEX_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|_| "Unable to read the Git worktree index.")?;
+    if bytes.len() > MAX_INDEX_BYTES {
+        return Err(size_error());
+    }
+    let invalid = || "The Git worktree index is invalid.".to_owned();
+    let hash_offset = bytes
+        .len()
+        .checked_sub(hash.len_in_bytes())
+        .ok_or_else(invalid)?;
+    let (data, checksum) = bytes.split_at(hash_offset);
+    // Git permits a zero trailer for an index written with index.skipHash.
+    if checksum.iter().any(|&byte| byte != 0) {
+        let mut hasher = gix::hash::hasher(hash);
+        hasher.update(data);
+        if hasher.try_finalize().map_err(|_| invalid())?.as_slice() != checksum {
+            return Err(invalid());
+        }
+    }
+    let (index, _) = State::from_bytes(
+        &bytes,
+        State::new(hash).timestamp(),
+        hash,
+        decode::Options {
+            thread_limit: Some(1),
+            alloc_limit_bytes: Some(MAX_INDEX_ALLOCATION_BYTES),
+            ..Default::default()
+        },
+    )
+    .map_err(|_| invalid())?;
+    // A split index would require following a reference to an additional file.
+    if index.link().is_some() {
+        return Err("Split Git indexes are unsupported by the tracked file checks.".into());
+    }
+    index.verify_entries().map_err(|_| invalid())?;
+    Ok(Some(index))
+}
+
+pub(crate) fn tracks_regular_file(index: &State, path: &str) -> bool {
+    index
+        .entry_by_path_and_stage(gix::bstr::BStr::new(path), Stage::Unconflicted)
+        .is_some_and(|entry| {
+            matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
+                && !entry.flags.contains(Flags::INTENT_TO_ADD)
+        })
+}
+
 /// Verify the root of a checkout without running Git status.
 pub fn hook_worktree_root(root: &Path) -> Result<PathBuf, String> {
     open_hook_worktree(root, gix::open::Options::isolated()).map(|(root, _)| root)
@@ -186,14 +278,24 @@ fn open_hook_worktree(
     let dot_git = root.join(".git");
     let metadata = fs::symlink_metadata(&dot_git)
         .map_err(|error| format!("The workspace must be a Git worktree root: {error}"))?;
-    reject_git_link(&dot_git, &metadata)?;
+    let repository = open_verified_worktree(&root, dot_git, &metadata, options)?;
+    Ok((root, repository))
+}
+
+fn open_verified_worktree(
+    root: &Path,
+    dot_git: PathBuf,
+    metadata: &Metadata,
+    options: gix::open::Options,
+) -> Result<gix::Repository, String> {
+    reject_git_link(&dot_git, metadata)?;
     if !metadata.is_file() && !metadata.is_dir() {
         return Err("The workspace must have a regular Git worktree entry.".into());
     }
     let repository = gix::open_opts(dot_git, options)
         .map_err(|error| format!("Unable to open Git worktree: {error}"))?;
-    verify_workdir(&root, &repository)?;
-    Ok((root, repository))
+    verify_workdir(root, &repository)?;
+    Ok(repository)
 }
 
 fn resolve_hook_dir(base: &Path, path: &Path, allow_missing_leaf: bool) -> Result<PathBuf, String> {
