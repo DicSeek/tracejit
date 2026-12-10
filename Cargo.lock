@@ -2544,6 +2544,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "time",
  "toml",
  "tracejit-compiler",
  "tracejit-core",

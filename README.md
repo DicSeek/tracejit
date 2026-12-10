@@ -32,12 +32,13 @@ checks.
 
 ## Repository configuration
 
-`tracejit init` prints a starter configuration. Save it as UTF-8 in
-`.tracejit.toml` at the workspace root. The file is optional. By default,
+`tracejit init` creates an optional `.tracejit.toml` at the workspace root.
+Use `tracejit init --migrate` to copy CI settings and literal rules from
+`.tracejit-ci.json` into TOML. By default,
 `rust-personal` checks Cargo workspace metadata and dependencies, the lockfile,
 GPL-3.0-only license declarations, and GitHub Actions workflows with `push` and
 `pull_request` triggers. It discovers workflow files when `ci.required_workflows`
-is empty. The `ci` preset selects only the workflow checks. The `release` preset
+is omitted. The `ci` preset selects only the workflow checks. The `release` preset
 also requires a clean Git worktree. `--preset` overrides the configured preset.
 
 ```toml
@@ -59,10 +60,16 @@ disable = []
 
 `tracejit hook` prints a pre-push hook that invokes `tracejit check`.
 
+`tracejit stats` summarizes the last 30 days of local runs. Use `--days N`
+for a window of 1 to 365 days. Set `TRACEJIT_STATS_PATH` to an absolute path
+to select a different history file.
+
 ## MCP
 
 `tracejit serve` exposes `tracejit_check` over stdio. Pass an absolute
 `workspace_root` and optionally a `checks` array of IDs from `tracejit list`.
+Run `tracejit init --mcp codex` or `tracejit init --mcp antigravity` to print
+the configuration snippet for your client.
 See the [Codex MCP configuration](docs/codex-mcp.toml).
 
 ## Research archive

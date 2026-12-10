@@ -6,12 +6,14 @@ use std::process::ExitCode;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use serde_json::json;
-use tracejit_vm::check::{Preset, check_ids, check_workspace};
+use tracejit_vm::check::{Preset, check_and_record, check_ids};
+use tracejit_vm::stats::RunSource;
 
 #[cfg(feature = "experimental")]
 mod experimental;
 mod gate_compat;
 mod init;
+mod stats_cli;
 
 #[derive(Parser)]
 #[command(
@@ -60,6 +62,8 @@ enum Command {
     Serve,
     /// Print a Git pre-push hook that runs tracejit check.
     Hook,
+    /// Summarize local check run history.
+    Stats(stats_cli::Stats),
     #[command(hide = true)]
     Gate(Box<gate_compat::Gate>),
     #[cfg(feature = "experimental")]
@@ -94,6 +98,7 @@ fn main() -> Result<ExitCode> {
             experimental::serve(cli.data_dir.as_deref())?;
         }
         Command::Hook => println!("#!/bin/sh\nexec tracejit check"),
+        Command::Stats(options) => stats_cli::run(options)?,
         Command::Gate(gate) => return Ok(gate.run()),
         #[cfg(feature = "experimental")]
         Command::Experimental(command) => experimental::run(command, cli.data_dir.as_deref())?,
@@ -109,7 +114,7 @@ fn check(
     verbose: bool,
 ) -> Result<ExitCode> {
     let selected = (!checks.is_empty()).then_some(checks);
-    match check_workspace(root, preset, selected) {
+    match check_and_record(root, preset, selected, "check", RunSource::Cli, None) {
         Ok(report) => {
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);

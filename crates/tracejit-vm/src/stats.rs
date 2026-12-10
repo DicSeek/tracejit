@@ -10,6 +10,12 @@ use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::
 
 const SCHEMA_VERSION: u8 = 1;
 const MAX_LINE_BYTES: usize = 256 * 1024;
+// Reserved placeholder for an error before a canonical workspace was opened.
+const UNRESOLVED_WORKSPACE: &str = if cfg!(windows) {
+    r"\\tracejit\<unresolved-workspace>"
+} else {
+    "/<unresolved-workspace>"
+};
 
 /// Largest summary window, measured in 24-hour days.
 pub const MAX_STATS_DAYS: u32 = 365;
@@ -126,6 +132,45 @@ pub enum StatsError {
 
 pub struct RunRecorder {
     path: PathBuf,
+}
+
+/// Record an adapter's completed run without changing its outcome. `None` uses
+/// the per-user recorder. A missing workspace is recorded without copying the
+/// unvalidated path from the invocation.
+pub fn record_run(
+    recorder: Option<&RunRecorder>,
+    workspace: Option<&Path>,
+    mode: &'static str,
+    source: RunSource,
+    status: RunStatus,
+    elapsed_ms: u128,
+    failed_check_ids: impl IntoIterator<Item = &'static str>,
+) {
+    let result = (|| {
+        let mut record = RunRecord::new(
+            workspace.unwrap_or_else(|| Path::new(UNRESOLVED_WORKSPACE)),
+            mode,
+            source,
+            status,
+            elapsed_ms,
+            OffsetDateTime::now_utc(),
+        )?;
+        if status == RunStatus::Failed {
+            record.failed_check_ids = failed_check_ids.into_iter().map(str::to_owned).collect();
+            record.failed_check_ids.sort_unstable();
+            record.failed_check_ids.dedup();
+        }
+        match recorder {
+            Some(recorder) => recorder.append(&record),
+            None => RunRecorder::user_default()?.append(&record),
+        }
+    })();
+    if let Err(error) = result {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "tracejit: warning: could not record run stats: {error}"
+        );
+    }
 }
 
 impl RunRecorder {

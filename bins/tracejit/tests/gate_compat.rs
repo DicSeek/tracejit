@@ -3,14 +3,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
+use tracejit_vm::stats::{RunRecord, RunSource, RunStatus};
 
 const MANIFEST: &str =
     "[workspace]\n[package]\nname = 'fixture'\nversion = '1.2.3'\nlicense = 'MIT'\n";
 const LOCKFILE: &str = "version = 4\n[[package]]\nname = 'fixture'\nversion = '1.2.3'\n";
 const WORKFLOW: &str = "on: [push]\njobs: {}\n";
 
-fn cli() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_tracejit"))
+fn cli(stats: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tracejit"));
+    command.env("TRACEJIT_STATS_PATH", stats);
+    command
 }
 
 fn write(root: &Path, name: &str, contents: impl AsRef<[u8]>) {
@@ -43,7 +46,12 @@ fn git_fixture(root: &Path) {
 }
 
 fn gate(root: &Path, args: &[&str], code: i32, mode: &str) -> Value {
-    let output = cli()
+    let state = tempfile::tempdir().unwrap();
+    gate_with_stats(root, args, code, mode, &state.path().join("runs.jsonl"))
+}
+
+fn gate_with_stats(root: &Path, args: &[&str], code: i32, mode: &str, stats: &Path) -> Value {
+    let output = cli(stats)
         .current_dir(root)
         .arg("gate")
         .args(args)
@@ -85,7 +93,9 @@ fn failed_ids(summary: &Value) -> Vec<&str> {
 
 #[test]
 fn help_and_usage() {
-    let output = cli().arg("--help").output().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let stats = state.path().join("runs.jsonl");
+    let output = cli(&stats).arg("--help").output().unwrap();
     assert!(output.status.success());
     let help = String::from_utf8(output.stdout).unwrap();
     let commands = help
@@ -97,8 +107,12 @@ fn help_and_usage() {
         .map(|line| line.split_whitespace().next().unwrap())
         .collect::<Vec<_>>();
     assert!(!commands.contains(&"gate"));
+    assert!(commands.contains(&"stats"));
     #[cfg(not(feature = "experimental"))]
-    assert_eq!(commands, ["check", "list", "init", "serve", "hook"]);
+    assert_eq!(
+        commands,
+        ["check", "list", "init", "serve", "hook", "stats"]
+    );
 
     for (args, options) in [
         (
@@ -129,7 +143,7 @@ fn help_and_usage() {
             &["--require-clean", "--allow-non-workspace"][..],
         ),
     ] {
-        let output = cli().args(args).output().unwrap();
+        let output = cli(&stats).args(args).output().unwrap();
         assert!(output.status.success(), "{output:?}");
         let help = String::from_utf8(output.stdout).unwrap();
         for option in options {
@@ -143,22 +157,26 @@ fn help_and_usage() {
         &["gate", "ci", "--workflow"][..],
         &["gate", "ci", "--raw"][..],
     ] {
-        let output = cli().args(args).output().unwrap();
+        let output = cli(&stats).args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty());
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("Usage:") || stderr.contains("a value is required"));
     }
+    assert!(!stats.exists());
 }
 
 #[test]
 fn shim_accepts_legacy_argv() {
     let directory = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let stats = state.path().join("runs.jsonl");
     let root = directory.path();
     let exe = root.join(format!("tracejit-gate{}", std::env::consts::EXE_SUFFIX));
     fs::copy(env!("CARGO_BIN_EXE_tracejit"), &exe).unwrap();
     workspace(root);
     let output = Command::new(&exe)
+        .env("TRACEJIT_STATS_PATH", &stats)
         .current_dir(root)
         .args(["release", "--any-license", "--allow-dirty", "--skip-ci"])
         .output()
@@ -166,6 +184,7 @@ fn shim_accepts_legacy_argv() {
     gate_json(output, 0, "release");
 
     let output = Command::new(exe)
+        .env("TRACEJIT_STATS_PATH", &stats)
         .current_dir(root)
         .args([
             "--data-dir",
@@ -181,6 +200,105 @@ fn shim_accepts_legacy_argv() {
     assert_eq!(body["raw"]["skill_id"], "rust_workspace_preflight");
     assert_eq!(body["preflight"]["expected_license"], "MIT");
     assert!(!root.join("unused directory").exists());
+
+    let runs = read_runs(&fs::read_to_string(stats).unwrap());
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].mode, "release");
+    assert_eq!(runs[1].mode, "preflight");
+    for run in runs {
+        assert_eq!(run.source, RunSource::Gate);
+        assert_eq!(run.status, RunStatus::Passed);
+    }
+}
+
+fn read_runs(text: &str) -> Vec<RunRecord> {
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn gate_records_combined_outcome_with_only_static_check_groups() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let stats = state.path().join("runs.jsonl");
+    let root = directory.path();
+    workspace(root);
+    write(root, ".github/workflows/private-build.yml", WORKFLOW);
+    write(root, "private-script.txt", "actual contents");
+    write(
+        root,
+        ".tracejit.toml",
+        r#"
+[ci]
+required_workflows = ["private-build.yml", "private-missing.yml"]
+required_triggers = ["private-trigger"]
+
+[[ci.rules]]
+id = "private-rule"
+file = "private-script.txt"
+contains = ["private needle"]
+"#,
+    );
+
+    let body = gate_with_stats(root, &["release", "--allow-dirty"], 2, "release", &stats);
+    assert_eq!(failed_ids(&body["preflight"]), ["consistent_licenses"]);
+    assert!(failed_ids(&body["ci"]).contains(&"rule:private-rule"));
+    let text = fs::read_to_string(&stats).unwrap();
+    let runs = read_runs(&text);
+    assert_eq!(runs.len(), 1);
+    let run = &runs[0];
+    assert_eq!(run.source, RunSource::Gate);
+    assert_eq!(run.mode, "release");
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(Path::new(&run.repository), root.canonicalize().unwrap());
+    assert_eq!(
+        run.failed_check_ids,
+        [
+            "ci.literal_rules",
+            "ci.required_triggers",
+            "ci.required_workflows",
+            "license.spdx_metadata"
+        ]
+    );
+    assert_eq!(run.reason_code, None);
+    assert!(!text.contains("private"), "{text}");
+    assert!(!text.contains("GPL-3.0-only"), "{text}");
+
+    // CI still fails when Cargo triggers a guard. The aggregate is an error.
+    write(root, "Cargo.toml", MANIFEST.replace("[workspace]\n", ""));
+    gate_with_stats(root, &["release"], 3, "release", &stats);
+    write(root, ".tracejit.toml", "private-invalid-config");
+    gate_with_stats(root, &["ci"], 1, "ci", &stats);
+    gate_with_stats(
+        root,
+        &["preflight", "--workspace", "private-missing-root"],
+        1,
+        "preflight",
+        &stats,
+    );
+
+    let text = fs::read_to_string(stats).unwrap();
+    let runs = read_runs(&text);
+    assert_eq!(runs.len(), 4);
+    for (run, mode) in runs[1..].iter().zip(["release", "ci", "preflight"]) {
+        assert_eq!(run.source, RunSource::Gate);
+        assert_eq!(run.mode, mode);
+        assert_eq!(run.status, RunStatus::Error);
+        assert!(run.failed_check_ids.is_empty());
+        assert_eq!(run.reason_code, None);
+    }
+    assert_eq!(runs[1].repository, run.repository);
+    assert_eq!(runs[2].repository, run.repository);
+    assert!(Path::new(&runs[3].repository).is_absolute());
+    for private in [
+        "private",
+        "cargo.workspace",
+        "cannot open workspace",
+        "invalid check configuration",
+    ] {
+        assert!(!text.contains(private), "{text}");
+    }
 }
 
 #[test]
