@@ -1,5 +1,7 @@
 //! Read-only repository checks shared by the CLI and MCP.
 
+mod license_text_present;
+
 use std::collections::BTreeSet;
 use std::fmt::{self, Write as _};
 use std::marker::PhantomData;
@@ -50,6 +52,7 @@ pub fn check_ids() -> impl Iterator<Item = &'static str> {
     CARGO_CHECKS
         .iter()
         .map(|(id, _)| *id)
+        .chain(std::iter::once(license_text_present::ID))
         .chain(CI_CHECKS.iter().map(|(id, _)| *id))
         .chain(std::iter::once(CLEAN_WORKTREE))
 }
@@ -366,6 +369,9 @@ fn check_open_workspace(
     let root_display = root.display().to_string();
     let mut results = Vec::with_capacity(selected.len());
     run_cargo_checks(root, &root_display, &config, &selected, &mut results)?;
+    if selected.contains(license_text_present::ID) {
+        results.push(license_text_present::run(fs, &config.license.spdx)?);
+    }
     run_ci_checks(root, &root_display, fs, &config.ci, &selected, &mut results)?;
     if selected.contains(CLEAN_WORKTREE) {
         let clean = git::clean_worktree(root)
@@ -757,8 +763,12 @@ fn select_checks(
             })
             .collect();
     }
+    // Honor the Cargo opt-out in CI configs when a caller overrides the preset.
+    let ci_without_cargo =
+        config.preset == Preset::Ci && CARGO_CHECKS.iter().all(|(id, _)| disabled.contains(id));
     let selected: BTreeSet<_> = check_ids()
         .filter(|id| !disabled.contains(id))
+        .filter(|id| *id != license_text_present::ID || !ci_without_cargo)
         // Presets run literal checks when configured. Explicit selection can also check an empty set.
         .filter(|id| *id != LITERAL_RULES || !config.ci.rules.is_empty())
         .filter(|id| match preset {
