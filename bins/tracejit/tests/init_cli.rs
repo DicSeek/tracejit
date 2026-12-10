@@ -126,14 +126,18 @@ fn migration_preserves_all_fields_and_order() {
 
     fs::create_dir(root.join("脚本")).unwrap();
     fs::write(root.join("脚本/测试.txt"), " \"quoted\" \\ 路径 🌱").unwrap();
+    let stats = tempfile::tempdir().unwrap();
+    let stats_path = stats.path().join("runs.jsonl");
     let check = Command::new(BIN)
         .current_dir(root)
+        .env("TRACEJIT_STATS_PATH", &stats_path)
         .args(["check", "--check", "ci.literal_rules", "--json"])
         .output()
         .unwrap();
     assert_success(&check);
     let report: Value = serde_json::from_slice(&check.stdout).unwrap();
     assert_eq!(report["checks_passed"], 1);
+    assert_eq!(fs::read_to_string(stats_path).unwrap().lines().count(), 1);
 }
 
 #[test]

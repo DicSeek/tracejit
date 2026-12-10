@@ -160,6 +160,9 @@ pub fn record_run(
             record.failed_check_ids.sort_unstable();
             record.failed_check_ids.dedup();
         }
+        if source == RunSource::Hook && status == RunStatus::Skipped {
+            record.reason_code = Some("TRACEJIT_SKIP".into());
+        }
         match recorder {
             Some(recorder) => recorder.append(&record),
             None => RunRecorder::user_default()?.append(&record),

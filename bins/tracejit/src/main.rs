@@ -12,6 +12,7 @@ use tracejit_vm::stats::RunSource;
 #[cfg(feature = "experimental")]
 mod experimental;
 mod gate_compat;
+mod hook;
 mod init;
 mod stats_cli;
 
@@ -60,8 +61,9 @@ enum Command {
     Init(init::Init),
     /// Serve MCP tools over stdio.
     Serve,
-    /// Print a Git pre-push hook that runs tracejit check.
-    Hook,
+    /// Manage the TraceJIT Git pre-push hook.
+    #[command(subcommand)]
+    Hook(hook::Hook),
     /// Summarize local check run history.
     Stats(stats_cli::Stats),
     #[command(hide = true)]
@@ -97,7 +99,7 @@ fn main() -> Result<ExitCode> {
             #[cfg(feature = "experimental")]
             experimental::serve(cli.data_dir.as_deref())?;
         }
-        Command::Hook => println!("#!/bin/sh\nexec tracejit check"),
+        Command::Hook(command) => return command.execute(),
         Command::Stats(options) => stats_cli::run(options)?,
         Command::Gate(gate) => return Ok(gate.run()),
         #[cfg(feature = "experimental")]

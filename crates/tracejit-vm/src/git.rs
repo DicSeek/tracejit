@@ -1,4 +1,6 @@
-use std::path::Path;
+use std::fs::{self, Metadata};
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -118,6 +120,142 @@ pub fn clean_worktree(root: &Path) -> Result<bool, String> {
         return Err("Git worktree status with submodules is unsupported.".into());
     }
     Ok(worktree_changes(&repository)?.is_empty())
+}
+
+/// Verify the root of a checkout without running Git status.
+pub fn hook_worktree_root(root: &Path) -> Result<PathBuf, String> {
+    open_hook_worktree(root, gix::open::Options::isolated()).map(|(root, _)| root)
+}
+
+/// Locate the shared Git hooks directory for this checkout, if Git uses it.
+pub fn pre_push_hooks_dir(root: &Path) -> Result<PathBuf, String> {
+    // The explicit checkout determines the metadata to manage. Gix reads
+    // GIT_CONFIG_COUNT, but cannot resolve these repository or -c overrides.
+    for key in ["GIT_DIR", "GIT_COMMON_DIR", "GIT_CONFIG_PARAMETERS"] {
+        if std::env::var_os(key).is_some_and(|value| !value.is_empty()) {
+            return Err(format!("Hook management does not support {key}."));
+        }
+    }
+    let mut permissions = gix::open::Permissions::default();
+    permissions.config.git_binary = true;
+    let options = gix::open::Options::default()
+        .permissions(permissions)
+        .strict_config(true)
+        .bail_if_untrusted(true);
+    let (root, repo) = open_hook_worktree(root, options)?;
+    let git_dir = resolve_hook_dir(&root, repo.git_dir(), false)?;
+    let common_dir_file = git_dir.join("commondir");
+    match fs::symlink_metadata(&common_dir_file) {
+        Ok(metadata) => reject_git_link(&common_dir_file, &metadata)?,
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Unable to inspect Git commondir: {error}")),
+    }
+    let common_dir = resolve_hook_dir(&root, repo.common_dir(), false)?;
+    let hooks = resolve_hook_dir(&common_dir, Path::new("hooks"), true)?;
+    if let Some(path) = repo.config_snapshot().plumbing().path("core.hooksPath") {
+        let unsupported =
+            "Unsupported core.hooksPath; it must resolve to the common Git hooks directory.";
+        // The optional-path prefix is a Gix convention, whereas Git treats it
+        // as literal text for core.hooksPath.
+        if path.is_empty() || path.is_optional {
+            return Err(unsupported.into());
+        }
+        let configured = path
+            .interpolate(gix::config::path::interpolate::Context {
+                git_install_dir: repo.install_dir().ok().as_deref(),
+                home_dir: gix::path::env::home_dir().as_deref(),
+                ..Default::default()
+            })
+            .map_err(|_| unsupported)?;
+        let resolved = resolve_hook_dir(&root, &configured, true)
+            .map_err(|error| format!("{unsupported} {error}"))?;
+        if resolved != hooks {
+            return Err(unsupported.into());
+        }
+    }
+    Ok(hooks)
+}
+
+fn open_hook_worktree(
+    root: &Path,
+    options: gix::open::Options,
+) -> Result<(PathBuf, gix::Repository), String> {
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("Unable to resolve workspace root: {error}"))?;
+    let dot_git = root.join(".git");
+    let metadata = fs::symlink_metadata(&dot_git)
+        .map_err(|error| format!("The workspace must be a Git worktree root: {error}"))?;
+    reject_git_link(&dot_git, &metadata)?;
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err("The workspace must have a regular Git worktree entry.".into());
+    }
+    let repository = gix::open_opts(dot_git, options)
+        .map_err(|error| format!("Unable to open Git worktree: {error}"))?;
+    verify_workdir(&root, &repository)?;
+    Ok((root, repository))
+}
+
+fn resolve_hook_dir(base: &Path, path: &Path, allow_missing_leaf: bool) -> Result<PathBuf, String> {
+    let mut resolved = if path.is_absolute() {
+        PathBuf::new()
+    } else {
+        if path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))) {
+            return Err("Ambiguous Git directory path.".into());
+        }
+        base.to_path_buf()
+    };
+    // Check every directory before interpreting '..' or descending. In
+    // particular, PathBuf::join on a Windows verbatim base can collapse '..'.
+    let mut components = path.components().peekable();
+    while let Some(component) = components.next() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(name) => {
+                resolved.push(name);
+                match fs::symlink_metadata(&resolved) {
+                    Ok(metadata) => {
+                        reject_git_link(&resolved, &metadata)?;
+                        if !metadata.is_dir() {
+                            return Err(format!("{} is not a directory.", resolved.display()));
+                        }
+                    }
+                    Err(error)
+                        if allow_missing_leaf
+                            && error.kind() == ErrorKind::NotFound
+                            && components.peek().is_none() =>
+                    {
+                        resolved.pop();
+                        return fs::canonicalize(&resolved)
+                            .map(|parent| parent.join(name))
+                            .map_err(|error| format!("Unable to resolve Git directory: {error}"));
+                    }
+                    Err(error) => return Err(format!("Unable to inspect Git directory: {error}")),
+                }
+            }
+            prefix_or_root => resolved.push(prefix_or_root.as_os_str()),
+        }
+    }
+    resolved
+        .canonicalize()
+        .map_err(|error| format!("Unable to resolve Git directory: {error}"))
+}
+
+fn reject_git_link(path: &Path, metadata: &Metadata) -> Result<(), String> {
+    let is_link = metadata.is_symlink();
+    #[cfg(windows)]
+    let is_link = {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        is_link || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    if is_link {
+        return Err(format!("Refusing symbolic link at {}.", path.display()));
+    }
+    Ok(())
 }
 
 fn verify_workdir(root: &Path, repository: &gix::Repository) -> Result<(), String> {
