@@ -8,6 +8,7 @@ mod no_large_or_secret_files;
 mod path_dep_publishable;
 mod readme_links;
 mod release_metadata_complete;
+mod rust_leftovers;
 mod workspace_inherit;
 
 use std::collections::BTreeSet;
@@ -67,6 +68,7 @@ pub fn check_ids() -> impl Iterator<Item = &'static str> {
             path_dep_publishable::ID,
             release_metadata_complete::ID,
             readme_links::ID,
+            rust_leftovers::ID,
         ])
         .chain(CI_CHECKS.iter().map(|(id, _)| *id))
         .chain([
@@ -428,6 +430,9 @@ fn check_open_workspace(
     }
     if selected.contains(readme_links::ID) {
         results.push(readme_links::run(fs)?);
+    }
+    if selected.contains(rust_leftovers::ID) {
+        results.push(rust_leftovers::run(root, fs)?);
     }
     run_ci_checks(
         root,
@@ -830,7 +835,7 @@ fn select_checks(
     }
     let selected: BTreeSet<_> = check_ids()
         .filter(|id| !disabled.contains(id))
-        .filter(|id| *id != readme_links::ID)
+        .filter(|id| ![readme_links::ID, rust_leftovers::ID].contains(id))
         // Presets run literal checks when configured. Explicit selection can also check an empty set.
         .filter(|id| *id != LITERAL_RULES || !config.ci.rules.is_empty())
         .filter(|id| match preset {
