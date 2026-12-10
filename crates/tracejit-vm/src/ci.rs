@@ -182,7 +182,12 @@ fn run_inner(
         }
     }
     for rule in &params.rules {
-        if rule.file.contains("..") || rule.file.starts_with(['/', '\\']) || rule.file.contains(':')
+        if rule.file.contains(['\\', ':'])
+            || rule.file.contains(char::is_control)
+            || rule
+                .file
+                .split('/')
+                .any(|component| matches!(component, "" | "." | ".."))
         {
             return Ok(deopt(
                 &fs,
@@ -415,6 +420,66 @@ mod tests {
         ));
         let report = report(run_for_check(root.path(), "root".into(), &params).unwrap());
         assert_eq!(report["workflow_count"], 0);
+    }
+
+    #[test]
+    fn reads_rule_paths_with_double_dots_in_names() {
+        let root = tempfile::tempdir().unwrap();
+        let contents = "cargo test --locked\n";
+        for file in ["tests/build..test.yml", "tests..fixtures/build.yml"] {
+            let path = root.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+
+            let mut params = params(&[], &[]);
+            params["rules"] = json!([{
+                "id": "build",
+                "file": file,
+                "contains": ["cargo test --locked"],
+                "not_contains": ["--offline"],
+            }]);
+            let outcome = run_for_check(root.path(), "root".into(), &params).unwrap();
+            let CiOutcome::Report { report, checkpoint } = outcome else {
+                panic!("expected CI report for {file:?}, got {outcome:?}");
+            };
+            assert_eq!(report["checks"][0]["status"], "pass", "{file:?}");
+            assert_eq!(checkpoint.read_bytes, contents.len() as u64, "{file:?}");
+        }
+    }
+
+    #[test]
+    fn unsafe_rule_paths_deopt_before_read() {
+        let root = tempfile::tempdir().unwrap();
+        for file in [
+            "../escape.yml",
+            "nested/../escape.yml",
+            "",
+            "/escape.yml",
+            "//server/share/escape.yml",
+            r"nested\escape.yml",
+            "C:/escape.yml",
+            "C:escape.yml",
+            "escape.yml:stream",
+            "escape\0.yml",
+            "escape\u{85}.yml",
+            ".",
+            "..",
+            "nested/./escape.yml",
+            "nested//escape.yml",
+            "nested/escape.yml/",
+        ] {
+            let mut params = params(&[], &[]);
+            params["rules"] = json!([{"id": "build", "file": file, "contains": ["--locked"]}]);
+            let outcome = run_for_check(root.path(), "root".into(), &params);
+            let Ok(CiOutcome::Deopt { reason, checkpoint }) = outcome else {
+                panic!("expected deopt for {file:?}, got {outcome:?}");
+            };
+            assert_eq!(
+                reason.diagnostic,
+                format!("Rule 'build' declares an unsafe path '{file}'."),
+            );
+            assert_eq!(checkpoint.read_bytes, 0, "{file:?}");
+        }
     }
 
     #[test]
