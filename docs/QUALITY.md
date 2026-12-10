@@ -67,8 +67,12 @@ reproducing input and add a deterministic regression fixture with the fix.
 
 ## Stage verification
 
-Local Windows validation covers the path properties, CLI snapshots, Release
-performance budget, and TraceJIT self-checks. The Windows and Ubuntu CI jobs
-and the Ubuntu weekly/manual fuzz workflow are configured for GitHub Actions.
-Remote execution for this stage and the Linux fuzz smoke are pending. A full
-fuzz job runs the smoke and budgets up to 300 seconds per target.
+Local Windows validation covers the path properties, CLI snapshots, release
+performance budget, and TraceJIT self-checks.
+
+GitHub Actions verification passed for the Windows and Ubuntu `tracejit-ci`
+matrix and for a manual `parser-fuzz` run on Ubuntu 24.04 with
+`smoke_only=true`. The manual run built both targets and ran 100 iterations
+per target. Scheduled weekly runs and manual runs with the default
+`smoke_only=false` run the same smoke test followed by up to 300 seconds of
+fuzzing per target.
