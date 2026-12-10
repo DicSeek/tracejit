@@ -1,0 +1,5 @@
+---
+source: bins/tracejit/tests/check_output.rs
+expression: fixture.text(2, &[])
+---
+tracejit check: ERROR invalid check configuration: .tracejit.toml: unknown field at byte 19
