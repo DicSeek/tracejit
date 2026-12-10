@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 
-use cap_std::fs::Dir;
+use cap_std::fs::{Dir, Metadata};
 use cap_std::fs_utf8::Dir as Utf8Dir;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use sha2::{Digest, Sha256};
 use tracejit_core::EnvFingerprint;
 
-const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_DIRECTORY_DEPTH: usize = 32;
 pub(crate) const DIRECTORY_GLOB_PREFIX: &str = "dirs:";
 
@@ -70,20 +70,7 @@ impl ReadOnlyFs {
         record: bool,
     ) -> Result<String, ReadError> {
         let limit = limit.min(MAX_FILE_BYTES);
-        reject_path(path)?;
-        let metadata = self
-            .directory
-            .symlink_metadata(path)
-            .map_err(|source| map_io(path, source))?;
-        if metadata.file_type().is_symlink() {
-            return Err(ReadError::UnsafePath(path.into()));
-        }
-        if !metadata.is_file() {
-            return Err(ReadError::NotFound(path.into()));
-        }
-        if metadata.len() > limit {
-            return Err(ReadError::TooLarge(path.into(), limit));
-        }
+        self.check_file(path, limit)?;
         let mut contents = String::new();
         self.directory
             .open(path)
@@ -100,6 +87,47 @@ impl ReadOnlyFs {
                 .insert(path.into(), sha256(contents.as_bytes()));
         }
         Ok(contents)
+    }
+
+    /// Read a tracked file without recording its contents or digest. The budget
+    /// accounts for bytes consumed even if the read fails or the file grows.
+    pub(crate) fn read_tracked_bytes(
+        &self,
+        path: &str,
+        remaining: &mut u64,
+    ) -> Result<Vec<u8>, ReadError> {
+        if let Some((parent, _)) = path.rsplit_once('/') {
+            if parent.split('/').count() > MAX_DIRECTORY_DEPTH {
+                return Err(ReadError::UnsafePath(path.into()));
+            }
+            self.ensure_directory(parent)?;
+        }
+        let limit = MAX_FILE_BYTES.min(*remaining);
+        self.check_file(path, limit)?;
+        let file = self
+            .directory
+            .open(path)
+            .map_err(|source| map_io(path, source))?;
+        let metadata = file.metadata().map_err(|source| map_io(path, source))?;
+        check_read_metadata(path, limit, &metadata)?;
+        let mut contents = Vec::with_capacity(metadata.len() as usize + 1);
+        let mut file = file.take(limit + 1);
+        let read = file.read_to_end(&mut contents);
+        *remaining = remaining.saturating_sub(limit + 1 - file.limit());
+        read.map_err(|source| map_io(path, source))?;
+        if contents.len() as u64 > limit {
+            return Err(ReadError::TooLarge(path.into(), limit));
+        }
+        Ok(contents)
+    }
+
+    fn check_file(&self, path: &str, limit: u64) -> Result<(), ReadError> {
+        reject_path(path)?;
+        let metadata = self
+            .directory
+            .symlink_metadata(path)
+            .map_err(|source| map_io(path, source))?;
+        check_read_metadata(path, limit, &metadata)
     }
 
     pub fn exists(&self, path: &str) -> Result<bool, ReadError> {
@@ -133,9 +161,7 @@ impl ReadOnlyFs {
 
     fn is_directory(&self, path: &str) -> Result<bool, ReadError> {
         match self.directory.symlink_metadata(path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                Err(ReadError::UnsafePath(path.into()))
-            }
+            Ok(metadata) if is_link(&metadata) => Err(ReadError::UnsafePath(path.into())),
             Ok(metadata) => Ok(metadata.is_dir()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(source) => Err(map_io(path, source)),
@@ -368,6 +394,30 @@ fn reject_path(path: &str) -> Result<(), ReadError> {
         return Err(ReadError::UnsafePath(path.into()));
     }
     Ok(())
+}
+
+fn check_read_metadata(path: &str, limit: u64, metadata: &Metadata) -> Result<(), ReadError> {
+    if is_link(metadata) {
+        return Err(ReadError::UnsafePath(path.into()));
+    }
+    if !metadata.is_file() {
+        return Err(ReadError::NotFound(path.into()));
+    }
+    if metadata.len() > limit {
+        return Err(ReadError::TooLarge(path.into(), limit));
+    }
+    Ok(())
+}
+
+fn is_link(metadata: &Metadata) -> bool {
+    let is_link = metadata.file_type().is_symlink();
+    #[cfg(windows)]
+    let is_link = {
+        use cap_std::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        is_link || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    is_link
 }
 
 fn map_io(path: &str, source: std::io::Error) -> ReadError {
