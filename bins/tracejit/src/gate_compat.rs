@@ -456,7 +456,12 @@ fn evaluate_ci(root: &Path, args: CiArgs, release: bool) -> Evaluation {
         };
     }
     let params = json!({"required_workflows": config.required_workflows, "required_triggers": config.required_triggers, "rules": config.rules});
-    let report = match ci::run_for_gate(root, root.display().to_string(), &params) {
+    let report = match ci::run_for_gate_with_scope(
+        root,
+        root.display().to_string(),
+        &params,
+        config.scope_required_workflows,
+    ) {
         Ok(ci::CiOutcome::Report { report, .. }) => report,
         Ok(ci::CiOutcome::Deopt { reason, checkpoint }) => {
             let steps = checkpoint
