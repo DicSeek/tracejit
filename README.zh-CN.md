@@ -55,10 +55,22 @@ required_triggers = ["push", "pull_request"]
 disable = []
 ```
 
-`tracejit hook` 输出调用 `tracejit check` 的 pre-push hook 内容。
-
 `tracejit stats` 汇总最近 30 天的本地运行记录。使用 `--days N` 可选择 1 至 365 天的
 统计范围。将 `TRACEJIT_STATS_PATH` 设为绝对路径可指定其他历史记录文件。
+
+## Git pre-push hook
+
+在 Git 工作区根目录运行 `tracejit hook install`。也可为各 hook 子命令指定
+`--workspace-root PATH`。普通工作区和通过 `git worktree` 创建的关联工作区使用共享的
+Git hooks 目录。若已配置 `core.hooksPath`，该路径必须指向同一目录，且不能经过符号链接。
+
+推送时，Git 在本次推送所在的工作区运行 `tracejit hook run`。该命令使用 `release`
+预设，沿用 `tracejit check` 的退出码，并在本地统计中写入一条记录。为单次推送设置
+`TRACEJIT_SKIP=1` 可跳过检查并记录本次跳过。
+
+重复安装时，已有脚本逐字节一致即直接成功。`tracejit hook uninstall` 只删除完全匹配的
+脚本并保留 hooks 目录。两个命令遇到已有的用户 hook 或修改过的托管 hook 时都会拒绝操作。
+脚本使用安装时 TraceJIT 可执行文件的绝对路径。
 
 ## MCP
 

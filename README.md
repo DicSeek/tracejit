@@ -58,11 +58,26 @@ required_triggers = ["push", "pull_request"]
 disable = []
 ```
 
-`tracejit hook` prints a pre-push hook that invokes `tracejit check`.
-
 `tracejit stats` summarizes the last 30 days of local runs. Use `--days N`
 for a window of 1 to 365 days. Set `TRACEJIT_STATS_PATH` to an absolute path
 to select a different history file.
+
+## Git pre-push hook
+
+Run `tracejit hook install` at the Git worktree root. Each hook command
+also accepts `--workspace-root PATH`. The installer uses the common Git
+hooks directory for regular and linked worktrees. An explicit `core.hooksPath`
+must resolve to that directory without crossing symbolic links.
+
+Git invokes `tracejit hook run` in the worktree being pushed. It runs the
+`release` preset, uses the same exit codes as `tracejit check`, and records
+one run in local stats. Set `TRACEJIT_SKIP=1` for a push to bypass the checks
+and record a skip.
+
+Repeated installation succeeds if the script matches byte for byte.
+`tracejit hook uninstall` removes that exact script and leaves the hooks
+directory in place. Both commands refuse an existing user hook or an edited
+managed hook. The script uses the absolute path of the installing executable.
 
 ## MCP
 
