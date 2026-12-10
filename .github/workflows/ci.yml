@@ -10,8 +10,15 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      INSTA_UPDATE: 'no'
     steps:
       - uses: actions/checkout@v4
+      - name: Isolate TraceJIT run stats
+        shell: pwsh
+        run: |
+          $stats = Join-Path $env:RUNNER_TEMP 'tracejit-runs.jsonl'
+          "TRACEJIT_STATS_PATH=$stats" >> $env:GITHUB_ENV
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: '1.95.0'
@@ -22,7 +29,8 @@ jobs:
       - run: cargo test --locked
       - run: cargo test --workspace --all-features --locked
       - run: cargo build --release --locked
-      - run: cargo run --release -p tracejit --locked -- check
+      - run: cargo run --release -p tracejit --locked -- check --preset rust-personal
+      - run: cargo test -p tracejit-vm --release --locked --test performance_budget -- --ignored --nocapture --test-threads=1
       - run: cargo build --release -p tracejit --features experimental --locked
       - uses: actions/setup-python@v5
         with:

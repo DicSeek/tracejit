@@ -51,6 +51,11 @@ tempfile = "3.26.0"
 thiserror = "2.0.18"
 time = { version = "0.3.47", features = ["formatting", "parsing", "serde"] }
 toml = "0.9.12"
+tracejit-compiler = { version = "0.1.0", path = "crates/tracejit-compiler" }
+tracejit-core = { version = "0.1.0", path = "crates/tracejit-core" }
+tracejit-ingest = { version = "0.1.0", path = "crates/tracejit-ingest" }
+tracejit-mcp = { version = "0.1.0", path = "crates/tracejit-mcp" }
+tracejit-vm = { version = "0.1.0", path = "crates/tracejit-vm" }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_SystemServices"] }
 zeroize = { version = "1.8.2", features = ["derive"] }
 yaml-rust2 = "0.10.4"

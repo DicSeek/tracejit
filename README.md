@@ -14,8 +14,9 @@ Actions workflows. The CLI and the default MCP server share the same engine.
 Use Rust 1.95 or newer. From the repository root, run the following commands.
 
 ```sh
-cargo build --release --locked
-./target/release/tracejit check
+cargo build --release --locked -p tracejit
+./target/release/tracejit check --preset rust-personal
+./target/release/tracejit check --preset ci
 ./target/release/tracejit list
 ```
 
@@ -35,11 +36,10 @@ checks.
 `tracejit init` creates an optional `.tracejit.toml` at the workspace root.
 Use `tracejit init --migrate` to copy CI settings and literal rules from
 `.tracejit-ci.json` into TOML. By default,
-`rust-personal` checks Cargo workspace metadata and dependencies, the lockfile,
-GPL-3.0-only license declarations, and GitHub Actions workflows with `push` and
-`pull_request` triggers. It discovers workflow files when `ci.required_workflows`
-is omitted. The `ci` preset selects only the workflow checks. The `release` preset
-also requires a clean Git worktree. `--preset` overrides the configured preset.
+`rust-personal` checks Cargo metadata and dependencies, the lockfile, license
+metadata and text, GitHub Actions workflows, and tracked file policy. The `ci`
+preset selects workflow checks. The `release` preset also requires a clean Git
+worktree. `--preset` overrides the configured preset.
 
 ```toml
 preset = "rust-personal"
@@ -52,15 +52,36 @@ require_lockfile = true
 
 [ci]
 required_workflows = ["ci.yml"]
-required_triggers = ["push", "pull_request"]
-
-[checks]
-disable = []
+gate_scope_required_workflows = true
 ```
 
-`tracejit stats` summarizes the last 30 days of local runs. Use `--days N`
-for a window of 1 to 365 days. Set `TRACEJIT_STATS_PATH` to an absolute path
-to select a different history file.
+Omitting `ci.required_workflows` discovers workflows under `.github/workflows`.
+With `required_workflows = []`, any discovered workflow satisfies the presence
+check. In both cases, trigger and `--locked` checks cover all discovered workflows.
+A nonempty list scopes those checks to the listed files. Omitting
+`ci.required_triggers` defaults to `push` and `pull_request`. Set
+`required_triggers = []` to clear the trigger requirements.
+
+Set `ci.gate_scope_required_workflows = true` to scope native Gate trigger checks
+to a nonempty effective workflow list. TraceJIT uses this with `ci.yml` for formal
+CI and gives `fuzz.yml` its own weekly and manual triggers.
+
+`docs.readme_links` checks relative links in `README.md`. `rust.leftovers`
+looks for `dbg!`, `todo!`, and `unimplemented!` in production Rust code. Both
+are opt-in. Run them with `tracejit check --check docs.readme_links --check rust.leftovers`.
+
+## Run statistics
+
+`tracejit check`, native Gate, the MCP `tracejit_check` tool, and `tracejit hook run`
+append a local JSONL record per run. Records include the UTC timestamp, workspace
+path, mode, source, outcome, elapsed time, and failed check IDs. A write error
+emits a warning and preserves the check outcome.
+
+On Windows the first choice is `%LOCALAPPDATA%\tracejit\runs.jsonl`. The fallbacks
+on Windows and the defaults elsewhere are `$XDG_STATE_HOME/tracejit/runs.jsonl`
+followed by `$HOME/.local/state/tracejit/runs.jsonl`. Set `TRACEJIT_STATS_PATH` to
+a nonempty absolute path to override it. `tracejit stats` summarizes the last
+30 days of runs. Use `--days N` for a window of 1 to 365 days.
 
 ## Git pre-push hook
 
@@ -71,8 +92,8 @@ must resolve to that directory without crossing symbolic links.
 
 Git invokes `tracejit hook run` in the worktree being pushed. It runs the
 `release` preset, uses the same exit codes as `tracejit check`, and records
-one run in local stats. Set `TRACEJIT_SKIP=1` for a push to bypass the checks
-and record a skip.
+one run in local stats. The exact value `TRACEJIT_SKIP=1` skips checks for that
+push and records `skipped` with reason code `TRACEJIT_SKIP`.
 
 Repeated installation succeeds if the script matches byte for byte.
 `tracejit hook uninstall` removes that exact script and leaves the hooks
@@ -103,7 +124,8 @@ for the offline demo. The [pilot archive tag](https://github.com/DicSeek/traceji
 contains the [pilot results](https://github.com/DicSeek/tracejit/tree/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06).
 The [experiment report](docs/EXPERIMENTS_AND_FAILURES.md) documents the findings.
 
-See the [delivery measurements](docs/PERSONAL_TOOL_DELIVERY.md),
+See the [quality checks and replay commands](docs/QUALITY.md),
+[delivery measurements](docs/PERSONAL_TOOL_DELIVERY.md),
 [Cargo support contract](docs/CARGO_SUPPORT.md), and [security notes](docs/SECURITY.md).
 
 Licensed under [GPL-3.0-only](LICENSE). See the [third-party license audit](docs/THIRD_PARTY_LICENSES.md).

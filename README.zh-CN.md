@@ -14,8 +14,9 @@
 使用 Rust 1.95 或更新版本，在仓库根目录运行。
 
 ```sh
-cargo build --release --locked
-./target/release/tracejit check
+cargo build --release --locked -p tracejit
+./target/release/tracejit check --preset rust-personal
+./target/release/tracejit check --preset ci
 ./target/release/tracejit list
 ```
 
@@ -33,9 +34,9 @@ Windows 上使用 `target\release\tracejit.exe`。通过 `check --workspace-root
 
 `tracejit init` 在工作区根目录创建可选的 `.tracejit.toml`。使用 `tracejit init --migrate`
 将 `.tracejit-ci.json` 中的 CI 设置和文本匹配规则复制到 TOML。
-默认预设 `rust-personal` 检查 Cargo 工作区元数据、依赖、锁文件、GPL-3.0-only 许可声明，
-以及 GitHub Actions 工作流的 `push` 和 `pull_request` 触发器。`ci.required_workflows`
-未设置时自动发现工作流。`ci` 预设只运行工作流检查，`release` 预设还要求 Git 工作区干净。
+默认预设 `rust-personal` 检查 Cargo 元数据和依赖、锁文件、许可元数据和正文、GitHub
+Actions 工作流以及 Git 跟踪文件。`ci` 预设运行工作流检查，`release` 预设还要求 Git
+工作区干净。
 `--preset` 可覆盖配置文件中的预设。
 
 ```toml
@@ -49,14 +50,33 @@ require_lockfile = true
 
 [ci]
 required_workflows = ["ci.yml"]
-required_triggers = ["push", "pull_request"]
-
-[checks]
-disable = []
+gate_scope_required_workflows = true
 ```
 
-`tracejit stats` 汇总最近 30 天的本地运行记录。使用 `--days N` 可选择 1 至 365 天的
-统计范围。将 `TRACEJIT_STATS_PATH` 设为绝对路径可指定其他历史记录文件。
+省略 `ci.required_workflows` 时会自动发现 `.github/workflows` 下的工作流。设置
+`required_workflows = []` 时，存在任意一个已发现的工作流即可通过存在性检查。两种情况
+都会对所有已发现的工作流检查触发器和 `--locked`。列表非空时，这两项检查只针对所列文件。
+省略 `ci.required_triggers` 时默认要求 `push` 和 `pull_request`。设置
+`required_triggers = []` 可清空触发器要求。
+
+设置 `ci.gate_scope_required_workflows = true` 后，原生 Gate 的触发器检查也限定在非空的
+有效工作流列表内。本仓库用此设置将 `ci.yml` 作为正式 CI，`fuzz.yml` 每周定时运行，
+也可手动触发。
+
+`docs.readme_links` 检查 `README.md` 中的相对链接。`rust.leftovers` 检查生产 Rust 代码中的
+`dbg!`、`todo!` 和 `unimplemented!`。两项检查均需显式选择。使用
+`tracejit check --check docs.readme_links --check rust.leftovers` 单独运行这两项检查。
+
+## 运行统计
+
+`tracejit check`、原生 Gate、MCP 的 `tracejit_check` 工具和 `tracejit hook run` 每次运行
+向本地 JSONL 追加一条记录。记录包含 UTC 时间戳、工作区路径、模式、来源、结果、耗时和失败的
+检查 ID。写入失败时会输出警告，原检查结果照常返回。
+
+Windows 默认使用 `%LOCALAPPDATA%\tracejit\runs.jsonl`。若不可用，依次使用
+`$XDG_STATE_HOME/tracejit/runs.jsonl` 和 `$HOME/.local/state/tracejit/runs.jsonl`，其他平台
+也按此顺序选用后两者。将 `TRACEJIT_STATS_PATH` 设为非空绝对路径可覆盖默认位置。
+`tracejit stats` 汇总最近 30 天的运行记录，`--days N` 可选择 1 至 365 天的统计范围。
 
 ## Git pre-push hook
 
@@ -65,8 +85,9 @@ disable = []
 Git hooks 目录。若已配置 `core.hooksPath`，该路径必须指向同一目录，且不能经过符号链接。
 
 推送时，Git 在本次推送所在的工作区运行 `tracejit hook run`。该命令使用 `release`
-预设，沿用 `tracejit check` 的退出码，并在本地统计中写入一条记录。为单次推送设置
-`TRACEJIT_SKIP=1` 可跳过检查并记录本次跳过。
+预设，沿用 `tracejit check` 的退出码，并在本地统计中写入一条记录。仅当
+`TRACEJIT_SKIP` 的值恰好为 `1` 时才跳过本次推送的检查，并记录 `skipped` 与原因代码
+`TRACEJIT_SKIP`。
 
 重复安装时，已有脚本逐字节一致即直接成功。`tracejit hook uninstall` 只删除完全匹配的
 脚本并保留 hooks 目录。两个命令遇到已有的用户 hook 或修改过的托管 hook 时都会拒绝操作。
@@ -94,7 +115,8 @@ cargo test --workspace --all-features --locked
 [试点结果](https://github.com/DicSeek/tracejit/tree/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06)。
 [实验报告](docs/EXPERIMENTS_AND_FAILURES.md)记录了结果和失败案例。
 
-参见[交付测量](docs/PERSONAL_TOOL_DELIVERY.md)、[Cargo 支持范围](docs/CARGO_SUPPORT.md)和
+参见[质量检查与复现命令](docs/QUALITY.md)、[交付测量](docs/PERSONAL_TOOL_DELIVERY.md)、
+[Cargo 支持范围](docs/CARGO_SUPPORT.md)和
 [安全说明](docs/SECURITY.md)。
 
 项目采用 [GPL-3.0-only](LICENSE) 许可。参见[第三方许可审计](docs/THIRD_PARTY_LICENSES.md)。

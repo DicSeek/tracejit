@@ -20,7 +20,7 @@ rand.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tracejit-core = { path = "../tracejit-core", features = ["experimental"] }
+tracejit-core = { workspace = true, features = ["experimental"] }
 zeroize.workspace = true
 
 [dev-dependencies]
