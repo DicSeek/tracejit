@@ -6,6 +6,7 @@ mod locked_flag;
 mod msrv_consistency;
 mod no_large_or_secret_files;
 mod path_dep_publishable;
+mod readme_links;
 mod release_metadata_complete;
 mod workspace_inherit;
 
@@ -65,6 +66,7 @@ pub fn check_ids() -> impl Iterator<Item = &'static str> {
             dep_drift::ID,
             path_dep_publishable::ID,
             release_metadata_complete::ID,
+            readme_links::ID,
         ])
         .chain(CI_CHECKS.iter().map(|(id, _)| *id))
         .chain([
@@ -423,6 +425,9 @@ fn check_open_workspace(
     }
     if selected.contains(license_text_present::ID) {
         results.push(license_text_present::run(fs, &config.license.spdx)?);
+    }
+    if selected.contains(readme_links::ID) {
+        results.push(readme_links::run(fs)?);
     }
     run_ci_checks(
         root,
@@ -825,6 +830,7 @@ fn select_checks(
     }
     let selected: BTreeSet<_> = check_ids()
         .filter(|id| !disabled.contains(id))
+        .filter(|id| *id != readme_links::ID)
         // Presets run literal checks when configured. Explicit selection can also check an empty set.
         .filter(|id| *id != LITERAL_RULES || !config.ci.rules.is_empty())
         .filter(|id| match preset {
