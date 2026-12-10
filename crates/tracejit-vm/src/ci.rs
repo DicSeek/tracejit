@@ -40,7 +40,7 @@ pub enum CiOutcome {
 }
 
 pub fn run(root: &Path, root_display: String, params: &Value) -> Result<CiOutcome, String> {
-    run_inner(root, root_display, params, false)
+    run_inner(root, root_display, params, NoWorkflows::Deopt)
 }
 
 pub(crate) fn run_for_check(
@@ -48,14 +48,30 @@ pub(crate) fn run_for_check(
     root_display: String,
     params: &Value,
 ) -> Result<CiOutcome, String> {
-    run_inner(root, root_display, params, true)
+    run_inner(root, root_display, params, NoWorkflows::CheckRules)
+}
+
+/// Run CI for Gate, reporting workflow absence without evaluating literal rules.
+pub fn run_for_gate(
+    root: &Path,
+    root_display: String,
+    params: &Value,
+) -> Result<CiOutcome, String> {
+    run_inner(root, root_display, params, NoWorkflows::Report)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoWorkflows {
+    Deopt,
+    CheckRules,
+    Report,
 }
 
 fn run_inner(
     root: &Path,
     root_display: String,
     params: &Value,
-    allow_no_workflows: bool,
+    no_workflows: NoWorkflows,
 ) -> Result<CiOutcome, String> {
     let params: Params = serde_json::from_value(params.clone())
         .map_err(|error| format!("CI parameters do not match their schema: {error}"))?;
@@ -80,7 +96,7 @@ fn run_inner(
         .filter(|filename| !filename.contains('/'))
         .collect();
     sort_workflow_names(&mut filenames);
-    if filenames.is_empty() && !allow_no_workflows {
+    if filenames.is_empty() && no_workflows == NoWorkflows::Deopt {
         return Ok(deopt(
             &fs,
             "No GitHub Actions workflow exists under .github/workflows; this skill cannot classify other CI systems.",
@@ -181,7 +197,12 @@ fn run_inner(
             ));
         }
     }
-    for rule in &params.rules {
+    let rules = if filenames.is_empty() && no_workflows == NoWorkflows::Report {
+        &[]
+    } else {
+        params.rules.as_slice()
+    };
+    for rule in rules {
         if rule.file.contains(['\\', ':'])
             || rule.file.contains(char::is_control)
             || rule

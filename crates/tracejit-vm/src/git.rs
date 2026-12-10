@@ -98,7 +98,8 @@ pub fn inspect(root: &Path) -> Result<GitState, String> {
     })
 }
 
-pub(crate) fn clean_worktree(root: &Path) -> Result<bool, String> {
+/// Check the root Git worktree for changes using isolated, read-only status.
+pub fn clean_worktree(root: &Path) -> Result<bool, String> {
     // Git status can run configured clean filters, including within submodules.
     let repository = gix::open_opts(root, gix::open::Options::isolated())
         .map_err(|error| format!("Unable to open Git worktree: {error}"))?;

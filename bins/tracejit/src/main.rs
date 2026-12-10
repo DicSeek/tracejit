@@ -10,6 +10,7 @@ use tracejit_vm::check::{Preset, check_ids, check_workspace};
 
 #[cfg(feature = "experimental")]
 mod experimental;
+mod gate_compat;
 
 const CONFIG_TEMPLATE: &str = r#"preset = "rust-personal"
 
@@ -75,12 +76,17 @@ enum Command {
     Serve,
     /// Print a Git pre-push hook that runs tracejit check.
     Hook,
+    #[command(hide = true)]
+    Gate(Box<gate_compat::Gate>),
     #[cfg(feature = "experimental")]
     #[command(flatten)]
     Experimental(experimental::Command),
 }
 
 fn main() -> Result<ExitCode> {
+    if let Some(code) = gate_compat::run_shim() {
+        return Ok(code);
+    }
     let cli = Cli::parse();
     match cli.command {
         Command::Check {
@@ -104,6 +110,7 @@ fn main() -> Result<ExitCode> {
             experimental::serve(cli.data_dir.as_deref())?;
         }
         Command::Hook => println!("#!/bin/sh\nexec tracejit check"),
+        Command::Gate(gate) => return Ok(gate.run()),
         #[cfg(feature = "experimental")]
         Command::Experimental(command) => experimental::run(command, cli.data_dir.as_deref())?,
     }
