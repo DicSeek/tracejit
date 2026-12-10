@@ -1,18 +1,28 @@
 //! Read-only repository checks shared by the CLI and MCP.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
-use std::path::Path;
+use std::fmt::{self, Write as _};
+use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use serde::{Deserialize, Serialize};
+use cap_std::{ambient_authority, fs::Dir, fs_utf8::Dir as Utf8Dir};
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
-use crate::{cargo, ci, git, reader::ReadOnlyFs};
+use crate::reader::{ReadError, ReadOnlyFs};
+use crate::{cargo, ci, git};
 
 const CONFIG_FILE: &str = ".tracejit.toml";
 const LEGACY_CONFIG_FILE: &str = ".tracejit-ci.json";
+const MIGRATION_NOTICE: &str =
+    "Migrate .tracejit-ci.json to .tracejit.toml with the template from tracejit init.";
 const CLEAN_WORKTREE: &str = "git.clean_worktree";
+const REQUIRED_WORKFLOWS: &str = "ci.required_workflows";
+const REQUIRED_TRIGGERS: &str = "ci.required_triggers";
+const LITERAL_RULES: &str = "ci.literal_rules";
+const WORKFLOW_DIR: &str = ".github/workflows";
 const CARGO_CHECKS: &[(&str, &[&str])] = &[
     (
         "cargo.lockfile",
@@ -30,8 +40,9 @@ const CARGO_CHECKS: &[(&str, &[&str])] = &[
     ("license.spdx_metadata", &["consistent_licenses"]),
 ];
 const CI_CHECKS: &[(&str, &str)] = &[
-    ("ci.required_workflows", "workflow:"),
-    ("ci.required_triggers", "trigger:"),
+    (REQUIRED_WORKFLOWS, "workflow:"),
+    (REQUIRED_TRIGGERS, "trigger:"),
+    (LITERAL_RULES, "rule:"),
 ];
 
 pub fn check_ids() -> impl Iterator<Item = &'static str> {
@@ -124,7 +135,7 @@ impl Default for CiConfig {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CiRule {
     pub id: String,
@@ -133,6 +144,26 @@ pub struct CiRule {
     pub contains: Vec<String>,
     #[serde(default)]
     pub not_contains: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct GateCiOptions {
+    pub params_file: Option<PathBuf>,
+    pub ignore_config: bool,
+    pub workflows: Option<Vec<String>>,
+    pub triggers: Option<Vec<String>>,
+    pub no_default_triggers: bool,
+    pub additional_rules: Vec<CiRule>,
+}
+
+#[derive(Debug)]
+pub struct ResolvedCiConfig {
+    pub required_workflows: Vec<String>,
+    pub required_triggers: Vec<String>,
+    pub rules: Vec<CiRule>,
+    pub config_source: Option<PathBuf>,
+    /// Gate release checks file presence, workflow selection or discovery, and rules for CI intent.
+    pub has_ci_intent: bool,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -234,7 +265,7 @@ fn single_line(text: &str) -> String {
 pub enum CheckError {
     #[error("cannot open workspace root: {0}")]
     InvalidRoot(String),
-    #[error("invalid .tracejit.toml: {0}")]
+    #[error("invalid check configuration: {0}")]
     InvalidConfig(String),
     #[error("invalid check selection: {0}")]
     InvalidSelection(String),
@@ -249,40 +280,26 @@ pub fn check_workspace(
     requested: Option<&[String]>,
 ) -> Result<CheckReport, CheckError> {
     let started = Instant::now();
-    let root = root
-        .canonicalize()
-        .map_err(|error| CheckError::InvalidRoot(error.to_string()))?;
-    let mut fs =
-        ReadOnlyFs::open(&root).map_err(|error| CheckError::InvalidRoot(error.to_string()))?;
-    let has_config = fs
-        .exists(CONFIG_FILE)
-        .map_err(|error| CheckError::InvalidConfig(error.to_string()))?;
-    let config: CheckConfig = if has_config {
-        let text = fs
-            .read_untracked(CONFIG_FILE)
-            .map_err(|error| CheckError::InvalidConfig(error.to_string()))?;
-        toml::from_str(&text)
-            .map_err(|error| CheckError::InvalidConfig(error.message().to_owned()))?
-    } else {
-        CheckConfig::default()
-    };
-    validate_config(&config)?;
+    let (root, mut fs) = open_workspace(root)?;
+    let LoadedConfig {
+        config,
+        migration_notice,
+        ..
+    } = load_workspace_config(&mut fs)?;
     let preset = preset_override.unwrap_or(config.preset);
     let selected = select_checks(&config, preset, requested)?;
-    let migration_notice = if !has_config
-        && fs
-            .exists(LEGACY_CONFIG_FILE)
-            .map_err(|error| CheckError::InvalidConfig(error.to_string()))?
-    {
-        Some("Migrate .tracejit-ci.json to .tracejit.toml with the template from tracejit init.")
-    } else {
-        None
-    };
 
     let root_display = root.display().to_string();
     let mut results = Vec::with_capacity(selected.len());
     run_cargo_checks(&root, &root_display, &config, &selected, &mut results)?;
-    run_ci_checks(&root, &root_display, &config, &selected, &mut results)?;
+    run_ci_checks(
+        &root,
+        &root_display,
+        &fs,
+        &config.ci,
+        &selected,
+        &mut results,
+    )?;
     if selected.contains(CLEAN_WORKTREE) {
         let clean = git::clean_worktree(&root)
             .map_err(|error| CheckError::Unavailable(CLEAN_WORKTREE, error))?;
@@ -304,13 +321,226 @@ pub fn check_workspace(
     })
 }
 
+/// Resolve CI parameters for Gate, including the source and release intent.
+pub fn resolve_gate_ci(
+    root: &Path,
+    options: &GateCiOptions,
+) -> Result<ResolvedCiConfig, CheckError> {
+    let (root, mut fs) = open_workspace(root)?;
+    let (ci, config_source, from_toml) = if let Some(path) = &options.params_file {
+        let source = root.join(path);
+        (load_params_file(&source)?, Some(source), false)
+    } else {
+        let loaded = if options.ignore_config {
+            LoadedConfig::default()
+        } else {
+            load_workspace_config(&mut fs)?
+        };
+        (
+            loaded.config.ci,
+            loaded.source.map(|file| root.join(file)),
+            loaded.source == Some(CONFIG_FILE),
+        )
+    };
+    let required_workflows = match options.workflows.clone().or(ci.required_workflows) {
+        Some(workflows) => workflows,
+        None if from_toml || config_source.is_none() => discover_workflows(&root, &fs)?,
+        None => Vec::new(),
+    };
+    let default_discovery_triggers = config_source.is_none()
+        && !options.no_default_triggers
+        && matches!(required_workflows.as_slice(), [name] if name.eq_ignore_ascii_case("ci.yml") || name.eq_ignore_ascii_case("ci.yaml"));
+    let required_triggers = match options.triggers.clone().or(ci.required_triggers) {
+        Some(triggers) => triggers,
+        None if from_toml || default_discovery_triggers => default_triggers(),
+        None => Vec::new(),
+    };
+    let mut rules = ci.rules;
+    rules.extend(options.additional_rules.iter().cloned());
+    validate_ci_fields(&required_workflows, &required_triggers, &rules)?;
+
+    let has_ci_intent = config_source.is_some()
+        || options.workflows.is_some()
+        || !required_workflows.is_empty()
+        || !rules.is_empty();
+    Ok(ResolvedCiConfig {
+        required_workflows,
+        required_triggers,
+        rules,
+        config_source,
+        has_ci_intent,
+    })
+}
+
+fn open_workspace(root: &Path) -> Result<(PathBuf, ReadOnlyFs), CheckError> {
+    let root = root
+        .canonicalize()
+        .map_err(|error| CheckError::InvalidRoot(error.to_string()))?;
+    let fs = ReadOnlyFs::open(&root).map_err(|error| CheckError::InvalidRoot(error.to_string()))?;
+    Ok((root, fs))
+}
+
+#[derive(Default)]
+struct LoadedConfig {
+    config: CheckConfig,
+    source: Option<&'static str>,
+    migration_notice: Option<&'static str>,
+}
+
+fn load_workspace_config(fs: &mut ReadOnlyFs) -> Result<LoadedConfig, CheckError> {
+    let mut loaded = LoadedConfig::default();
+    if fs.exists(CONFIG_FILE).map_err(invalid_config)? {
+        let text = fs.read_untracked(CONFIG_FILE).map_err(invalid_config)?;
+        loaded.config = toml::from_str(&text).map_err(invalid_toml)?;
+        loaded.source = Some(CONFIG_FILE);
+    }
+    if fs.exists(LEGACY_CONFIG_FILE).map_err(invalid_config)? {
+        let legacy_ci = load_legacy_ci(fs, LEGACY_CONFIG_FILE)?;
+        if loaded.source.is_none() {
+            loaded.config.ci = legacy_ci;
+            loaded.source = Some(LEGACY_CONFIG_FILE);
+        } else if loaded.config.ci != legacy_ci {
+            return Err(invalid_config(format!(
+                "{CONFIG_FILE} and {LEGACY_CONFIG_FILE} contain different CI settings. \
+                 Reconcile the [ci] section with the legacy file before removing the legacy file. \
+                 {MIGRATION_NOTICE}"
+            )));
+        }
+        loaded.migration_notice = Some(MIGRATION_NOTICE);
+    }
+    validate_config(&loaded.config)?;
+    Ok(loaded)
+}
+
+fn load_params_file(path: &Path) -> Result<CiConfig, CheckError> {
+    let filename = path.file_name().and_then(|name| name.to_str());
+    let (Some(parent), Some(filename)) = (path.parent(), filename) else {
+        return Err(invalid_config(format!(
+            "invalid CI params path {}",
+            path.display()
+        )));
+    };
+    // Use the explicit file's parent as the read boundary, including for absolute paths.
+    let mut fs = ReadOnlyFs::open(parent).map_err(invalid_config)?;
+    let config = load_legacy_ci(&mut fs, filename)?;
+    validate_ci_fields(
+        config.required_workflows.as_deref().unwrap_or_default(),
+        config.required_triggers.as_deref().unwrap_or_default(),
+        &config.rules,
+    )?;
+    Ok(config)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyCiConfig {
+    #[serde(default, deserialize_with = "present_string_array")]
+    required_workflows: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present_string_array")]
+    required_triggers: Option<Vec<String>>,
+    #[serde(default)]
+    rules: Vec<JsonObject<CiRule>>,
+}
+
+fn present_string_array<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::<String>::deserialize(deserializer).map(Some)
+}
+
+// Serde's derived struct deserializer also accepts positional sequences.
+struct JsonObject<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for JsonObject<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = JsonObject<T>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(JsonObject)
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
+fn load_legacy_ci(fs: &mut ReadOnlyFs, path: &str) -> Result<CiConfig, CheckError> {
+    let text = fs.read_untracked(path).map_err(invalid_config)?;
+    let JsonObject(legacy): JsonObject<LegacyCiConfig> =
+        serde_json::from_str(&text).map_err(|error| {
+            invalid_config(format!(
+                "{path} is malformed or does not match the CI JSON schema at line {}, column {}",
+                error.line(),
+                error.column(),
+            ))
+        })?;
+    Ok(CiConfig {
+        required_workflows: legacy.required_workflows,
+        required_triggers: legacy.required_triggers,
+        rules: legacy
+            .rules
+            .into_iter()
+            .map(|JsonObject(rule)| rule)
+            .collect(),
+        ..CiConfig::default()
+    })
+}
+
+fn invalid_config(error: impl fmt::Display) -> CheckError {
+    CheckError::InvalidConfig(error.to_string())
+}
+
+fn invalid_toml(error: toml::de::Error) -> CheckError {
+    // Parser errors can quote field values, including literal rule needles.
+    let message = error.message();
+    let detail = if message.starts_with("unknown field") {
+        "unknown field"
+    } else if message.starts_with("invalid type") {
+        "invalid field type"
+    } else if message.starts_with("missing field") {
+        "missing required field"
+    } else {
+        "malformed TOML or invalid configuration field"
+    };
+    let location = error
+        .span()
+        .map_or_else(String::new, |span| format!(" at byte {}", span.start));
+    invalid_config(format!("{CONFIG_FILE}: {detail}{location}"))
+}
+
 fn validate_config(config: &CheckConfig) -> Result<(), CheckError> {
     if config.license.spdx.trim().is_empty() || config.license.spdx.contains(char::is_control) {
         return Err(CheckError::InvalidConfig(
             "license.spdx must be a non-empty, single-line value".into(),
         ));
     }
-    for name in config.ci.required_workflows.as_deref().unwrap_or_default() {
+    for id in &config.checks.disable {
+        if !check_ids().any(|known| known == id) {
+            return Err(CheckError::InvalidConfig(format!(
+                "unknown check ID {id:?} in checks.disable"
+            )));
+        }
+    }
+    validate_ci_fields(
+        config.ci.required_workflows.as_deref().unwrap_or_default(),
+        config.ci.required_triggers.as_deref().unwrap_or_default(),
+        &config.ci.rules,
+    )
+}
+
+fn validate_ci_fields(
+    required_workflows: &[String],
+    required_triggers: &[String],
+    rules: &[CiRule],
+) -> Result<(), CheckError> {
+    for name in required_workflows {
         if name.contains(['/', '\\', ':'])
             || name.contains(char::is_control)
             || !ci::has_workflow_extension(name)
@@ -320,21 +550,14 @@ fn validate_config(config: &CheckConfig) -> Result<(), CheckError> {
             )));
         }
     }
-    for trigger in config.ci.required_triggers.as_deref().unwrap_or_default() {
+    for trigger in required_triggers {
         if trigger.trim().is_empty() || trigger.contains(char::is_control) {
             return Err(CheckError::InvalidConfig(
                 "ci.required_triggers must contain non-empty trigger names".into(),
             ));
         }
     }
-    for id in &config.checks.disable {
-        if !check_ids().any(|known| known == id) {
-            return Err(CheckError::InvalidConfig(format!(
-                "unknown check ID {id:?} in checks.disable"
-            )));
-        }
-    }
-    validate_ci_rules(&config.ci.rules)
+    validate_ci_rules(rules)
 }
 
 fn validate_ci_rules(rules: &[CiRule]) -> Result<(), CheckError> {
@@ -426,6 +649,8 @@ fn select_checks(
     }
     let selected: BTreeSet<_> = check_ids()
         .filter(|id| !disabled.contains(id))
+        // Presets run literal checks when configured. Explicit selection can also check an empty set.
+        .filter(|id| *id != LITERAL_RULES || !config.ci.rules.is_empty())
         .filter(|id| match preset {
             Preset::RustPersonal => *id != CLEAN_WORKTREE,
             Preset::Release => true,
@@ -486,7 +711,8 @@ fn run_cargo_checks(
 fn run_ci_checks(
     root: &Path,
     root_display: &str,
-    config: &CheckConfig,
+    fs: &ReadOnlyFs,
+    config: &CiConfig,
     selected: &BTreeSet<&str>,
     results: &mut Vec<CheckResult>,
 ) -> Result<(), CheckError> {
@@ -494,15 +720,20 @@ fn run_ci_checks(
     let Some(first) = groups.next() else {
         return Ok(());
     };
-    let default_triggers = ["push".to_owned(), "pull_request".to_owned()];
-    let required_triggers = config
-        .ci
-        .required_triggers
-        .as_deref()
-        .unwrap_or(&default_triggers);
+    let discovered;
+    let required_workflows = match config.required_workflows.as_deref() {
+        Some(workflows) => workflows,
+        None => {
+            discovered = discover_workflows(root, fs)?;
+            &discovered
+        }
+    };
+    let defaults = default_triggers();
+    let required_triggers = config.required_triggers.as_deref().unwrap_or(&defaults);
     let params = json!({
-        "required_workflows": config.ci.required_workflows.as_deref().unwrap_or_default(),
+        "required_workflows": required_workflows,
         "required_triggers": required_triggers,
+        "rules": config.rules,
     });
     let outcome = ci::run_for_check(root, root_display.into(), &params)
         .map_err(|error| CheckError::Unavailable("GitHub Actions", error))?;
@@ -519,21 +750,82 @@ fn run_ci_checks(
         )
     })?;
     for &(id, prefix) in std::iter::once(first).chain(groups) {
-        let mut result = CheckResult::new(id);
-        for check in report
+        let checks = report
             .checks
             .iter()
-            .filter(|check| check.id.starts_with(prefix))
-        {
+            .filter(|check| check.id.starts_with(prefix));
+        if id == LITERAL_RULES {
+            results.push(literal_rule_result(checks));
+            continue;
+        }
+        let mut result = CheckResult::new(id);
+        for check in checks {
             result.add_native_check(check);
         }
-        let needs_workflows = prefix == "workflow:" || !required_triggers.is_empty();
+        let needs_workflows = id == REQUIRED_WORKFLOWS || !required_triggers.is_empty();
         if needs_workflows && workflow_count == 0 && result.passed {
             result.fail("No GitHub Actions workflows found under .github/workflows.");
         }
         results.push(result);
     }
     Ok(())
+}
+
+fn discover_workflows(root: &Path, fs: &ReadOnlyFs) -> Result<Vec<String>, CheckError> {
+    match fs.ensure_directory(WORKFLOW_DIR) {
+        Ok(()) => {}
+        Err(ReadError::NotFound(_)) => return Ok(Vec::new()),
+        Err(error) => return Err(ci_unavailable(error)),
+    }
+    let root = Utf8Dir::from_cap_std(
+        Dir::open_ambient_dir(root, ambient_authority()).map_err(ci_unavailable)?,
+    );
+    let mut names = Vec::new();
+    for entry in root.read_dir(WORKFLOW_DIR).map_err(ci_unavailable)? {
+        let entry = entry.map_err(ci_unavailable)?;
+        let name = entry.file_name().map_err(ci_unavailable)?;
+        if !ci::has_workflow_extension(&name) {
+            continue;
+        }
+        let file_type = entry.file_type().map_err(ci_unavailable)?;
+        if file_type.is_symlink() {
+            return Err(ci_unavailable(ReadError::UnsafePath(format!(
+                "{WORKFLOW_DIR}/{name}"
+            ))));
+        }
+        if file_type.is_file() {
+            names.push((name.to_lowercase(), name));
+        }
+    }
+    names.sort_unstable();
+    Ok(names.into_iter().map(|(_, name)| name).collect())
+}
+
+fn ci_unavailable(error: impl fmt::Display) -> CheckError {
+    CheckError::Unavailable("GitHub Actions", error.to_string())
+}
+
+fn default_triggers() -> Vec<String> {
+    vec!["push".into(), "pull_request".into()]
+}
+
+fn literal_rule_result<'a>(checks: impl Iterator<Item = &'a NativeCheck>) -> CheckResult {
+    let mut result = CheckResult::new(LITERAL_RULES);
+    let mut passing = Vec::new();
+    for check in checks {
+        let file = check.evidence["file"].as_str().unwrap_or("<unknown file>");
+        let id = &check.id;
+        match check.status {
+            NativeStatus::Pass => passing.push(format!("Literal CI {id} passed for {file}.")),
+            NativeStatus::Fail => result.fail(format!(
+                "Literal CI {id} failed for {file}. {} required or forbidden text assertion(s) failed.",
+                check.diagnostics.len(),
+            )),
+        }
+    }
+    // The concise report shows the first diagnostic when a check fails.
+    result.diagnostics.extend(passing);
+    result
 }
 
 #[derive(Deserialize)]
@@ -547,6 +839,8 @@ struct NativeCheck {
     id: String,
     status: NativeStatus,
     diagnostics: Vec<String>,
+    #[serde(default)]
+    evidence: Value,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -565,6 +859,7 @@ fn native_report(operator: &'static str, report: Value) -> Result<NativeReport, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn config_rejects_unknown_fields() {
@@ -829,5 +1124,499 @@ disable = ["git.clean_worktree"]
         assert_eq!(empty.ci.required_triggers, Some(Vec::new()));
         let serialized = toml::to_string(&empty).unwrap();
         assert_eq!(toml::from_str::<CheckConfig>(&serialized).unwrap(), empty);
+    }
+
+    fn write_fixture(root: &Path, path: &str, contents: impl AsRef<[u8]>) {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    fn ci_report(root: &Path) -> CheckReport {
+        check_workspace(root, Some(Preset::Ci), None).unwrap()
+    }
+
+    fn literal_report(root: &Path) -> CheckReport {
+        let report = check_workspace(root, None, Some(&[LITERAL_RULES.into()])).unwrap();
+        assert_eq!(report.checks_run, 1);
+        assert_eq!(report.results[0].id, LITERAL_RULES);
+        report
+    }
+
+    const TOML_RULES: &str = r#"
+[ci]
+required_workflows = []
+required_triggers = []
+
+[[ci.rules]]
+id = "build_2.v1"
+file = "script.txt"
+contains = [" private required ", "another required literal"]
+
+[[ci.rules]]
+id = "no-skip"
+file = "script.txt"
+not_contains = ["private forbidden literal"]
+"#;
+
+    #[test]
+    fn malformed_toml_rule_types_do_not_echo_needle_values() {
+        let workspace = tempfile::tempdir().unwrap();
+        for field in ["contains", "not_contains"] {
+            write_fixture(
+                workspace.path(),
+                CONFIG_FILE,
+                format!(
+                    "[[ci.rules]]\nid = 'test'\nfile = 'script.txt'\n{field} = 'private needle'"
+                ),
+            );
+            assert!(matches!(
+                check_workspace(workspace.path(), Some(Preset::Ci), None),
+                Err(CheckError::InvalidConfig(message))
+                    if message.contains("invalid field type") && !message.contains("private needle")
+            ));
+        }
+    }
+
+    fn legacy_rules() -> Value {
+        json!({
+            "required_workflows": [],
+            "required_triggers": [],
+            "rules": [
+                {"id": "build_2.v1", "file": "script.txt", "contains": [" private required ", "another required literal"]},
+                {"id": "no-skip", "file": "script.txt", "not_contains": ["private forbidden literal"]},
+            ],
+        })
+    }
+
+    #[test]
+    fn literal_only_runs_without_workflows_and_sanitizes_failures() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        assert!(literal_report(root).passed());
+        write_fixture(
+            root,
+            CONFIG_FILE,
+            TOML_RULES.replace("required_workflows = []\nrequired_triggers = []\n", ""),
+        );
+        write_fixture(
+            root,
+            "script.txt",
+            " private required and another required literal",
+        );
+        let report = literal_report(root);
+        assert!(report.passed());
+        assert_eq!(
+            report.results[0].diagnostics,
+            [
+                "Literal CI rule:build_2.v1 passed for script.txt.",
+                "Literal CI rule:no-skip passed for script.txt.",
+            ]
+        );
+
+        write_fixture(
+            root,
+            "script.txt",
+            "private required\nprivate forbidden literal",
+        );
+        let report = literal_report(root);
+        assert!(!report.passed());
+        assert_eq!(
+            report.results[0].diagnostics,
+            [
+                "Literal CI rule:build_2.v1 failed for script.txt. 2 required or forbidden text assertion(s) failed.",
+                "Literal CI rule:no-skip failed for script.txt. 1 required or forbidden text assertion(s) failed.",
+            ]
+        );
+        let json_report = serde_json::to_string(&report).unwrap();
+        for needle in [
+            " private required ",
+            "another required literal",
+            "private forbidden literal",
+        ] {
+            assert!(!json_report.contains(needle));
+        }
+
+        write_fixture(
+            root,
+            "script.txt",
+            " private required and another required literal\nprivate forbidden literal",
+        );
+        let report = literal_report(root);
+        assert!(report.text(false).contains("rule:no-skip failed"));
+    }
+
+    #[test]
+    fn registry_selects_configured_literal_rules_in_presets_and_accepts_disable() {
+        assert!(check_ids().any(|id| id == LITERAL_RULES));
+        let mut config: CheckConfig = toml::from_str(TOML_RULES).unwrap();
+        for preset in [Preset::Ci, Preset::RustPersonal, Preset::Release] {
+            assert!(
+                select_checks(&config, preset, None)
+                    .unwrap()
+                    .contains(LITERAL_RULES)
+            );
+        }
+        config.checks.disable.push(LITERAL_RULES.into());
+        validate_config(&config).unwrap();
+        assert!(
+            !select_checks(&config, Preset::Ci, None)
+                .unwrap()
+                .contains(LITERAL_RULES)
+        );
+        assert!(matches!(
+            select_checks(&config, Preset::Ci, Some(&[LITERAL_RULES.into()])),
+            Err(CheckError::InvalidSelection(message)) if message.contains("disabled")
+        ));
+    }
+
+    #[test]
+    fn workflow_and_trigger_groups_preserve_no_workflow_behavior() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let report = ci_report(root);
+        assert_eq!(report.checks_run, 2);
+        assert_eq!(report.checks_passed, 0);
+
+        write_fixture(
+            root,
+            CONFIG_FILE,
+            "[ci]\nrequired_workflows = []\nrequired_triggers = []\nrules = []",
+        );
+        let report = ci_report(root);
+        assert_eq!(report.checks_run, 2);
+        assert_eq!(report.checks_passed, 1);
+        assert_eq!(report.results[1].id, REQUIRED_WORKFLOWS);
+        assert!(!report.results[1].passed);
+        assert!(literal_report(root).passed());
+    }
+
+    #[test]
+    fn toml_resolves_direct_workflows_and_distinguishes_omitted_from_empty() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        for file in ["Zoo.YML", "alpha.yAmL", "nested/ignore.yaml"] {
+            write_fixture(
+                root,
+                &format!("{WORKFLOW_DIR}/{file}"),
+                "on: [push]\njobs: {}\n",
+            );
+        }
+        write_fixture(root, CONFIG_FILE, "[ci]");
+        let gate = resolve_gate_ci(root, &GateCiOptions::default()).unwrap();
+        assert_eq!(gate.required_workflows, ["alpha.yAmL", "Zoo.YML"]);
+        assert_eq!(gate.required_triggers, ["push", "pull_request"]);
+        assert_eq!(
+            gate.config_source,
+            Some(root.canonicalize().unwrap().join(CONFIG_FILE))
+        );
+        let report = ci_report(root);
+        assert!(!report.results[0].passed);
+        assert_eq!(report.results[0].diagnostics.len(), 2);
+        assert!(report.results[1].passed);
+
+        write_fixture(
+            root,
+            CONFIG_FILE,
+            "[ci]\nrequired_workflows = ['zoo.YML']\nrequired_triggers = []",
+        );
+        let report = ci_report(root);
+        assert!(report.results[0].passed);
+        assert_eq!(
+            report.results[1].diagnostics,
+            ["Required workflow .github/workflows/zoo.YML is missing."]
+        );
+
+        write_fixture(
+            root,
+            CONFIG_FILE,
+            "[ci]\nrequired_workflows = []\nrequired_triggers = []",
+        );
+        let gate = resolve_gate_ci(root, &GateCiOptions::default()).unwrap();
+        assert!(gate.required_workflows.is_empty());
+        assert!(gate.required_triggers.is_empty());
+        assert!(ci_report(root).passed());
+    }
+
+    #[test]
+    fn legacy_rules_have_toml_parity_and_preserve_array_presence() {
+        let legacy = tempfile::tempdir().unwrap();
+        let toml = tempfile::tempdir().unwrap();
+        write_fixture(
+            legacy.path(),
+            LEGACY_CONFIG_FILE,
+            legacy_rules().to_string(),
+        );
+        write_fixture(toml.path(), CONFIG_FILE, TOML_RULES);
+        for root in [legacy.path(), toml.path()] {
+            write_fixture(
+                root,
+                ".github/workflows/check.yml",
+                "on: [schedule]\njobs: {}\n",
+            );
+            write_fixture(root, "script.txt", "private forbidden literal");
+        }
+        let legacy_report = ci_report(legacy.path());
+        let toml_report = ci_report(toml.path());
+        assert_eq!(legacy_report.migration_notice, Some(MIGRATION_NOTICE));
+        assert_eq!(toml_report.migration_notice, None);
+        assert_eq!(legacy_report.checks_run, 3);
+        assert_eq!(legacy_report.checks_passed, 2);
+        assert_eq!(json!(legacy_report.results), json!(toml_report.results));
+        let (_, mut reader) = open_workspace(legacy.path()).unwrap();
+        let config = load_workspace_config(&mut reader).unwrap().config;
+        assert_eq!(config.ci.required_workflows, Some(Vec::new()));
+        assert_eq!(config.ci.required_triggers, Some(Vec::new()));
+        assert_eq!(
+            config.ci,
+            toml::from_str::<CheckConfig>(TOML_RULES).unwrap().ci
+        );
+
+        write_fixture(legacy.path(), LEGACY_CONFIG_FILE, "{}");
+        let config = load_workspace_config(&mut reader).unwrap().config;
+        assert_eq!(config, CheckConfig::default());
+        assert!(!ci_report(legacy.path()).passed());
+        let gate = resolve_gate_ci(legacy.path(), &GateCiOptions::default()).unwrap();
+        assert!(gate.required_workflows.is_empty());
+        assert!(gate.required_triggers.is_empty());
+        assert!(gate.has_ci_intent);
+        assert_eq!(
+            gate.config_source,
+            Some(
+                legacy
+                    .path()
+                    .canonicalize()
+                    .unwrap()
+                    .join(LEGACY_CONFIG_FILE)
+            )
+        );
+    }
+
+    #[test]
+    fn dual_config_requires_structural_equivalence() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        write_fixture(root, CONFIG_FILE, TOML_RULES);
+        write_fixture(root, LEGACY_CONFIG_FILE, legacy_rules().to_string());
+        write_fixture(
+            root,
+            "script.txt",
+            " private required and another required literal",
+        );
+        let report = literal_report(root);
+        assert!(report.passed());
+        assert_eq!(report.migration_notice, Some(MIGRATION_NOTICE));
+        let gate = resolve_gate_ci(root, &GateCiOptions::default()).unwrap();
+        assert_eq!(
+            gate.config_source,
+            Some(root.canonicalize().unwrap().join(CONFIG_FILE))
+        );
+
+        let mut missing_workflows = legacy_rules();
+        missing_workflows
+            .as_object_mut()
+            .unwrap()
+            .remove("required_workflows");
+        let mut missing_triggers = legacy_rules();
+        missing_triggers
+            .as_object_mut()
+            .unwrap()
+            .remove("required_triggers");
+        let mut reordered = legacy_rules();
+        reordered["rules"].as_array_mut().unwrap().reverse();
+        let mut changed_needle = legacy_rules();
+        changed_needle["rules"][1]["not_contains"][0] = json!("private different literal");
+        for conflict in [
+            missing_workflows,
+            missing_triggers,
+            reordered,
+            changed_needle,
+        ] {
+            write_fixture(root, LEGACY_CONFIG_FILE, conflict.to_string());
+            let error = check_workspace(root, Some(Preset::Ci), None).unwrap_err();
+            assert!(matches!(error, CheckError::InvalidConfig(ref message)
+                if message.contains("different CI settings") && message.contains(MIGRATION_NOTICE)));
+            assert!(!error.to_string().contains("private different literal"));
+            assert!(matches!(
+                resolve_gate_ci(root, &GateCiOptions::default()),
+                Err(CheckError::InvalidConfig(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn legacy_json_enforces_object_array_and_rule_schema() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        for invalid in [
+            "{",
+            "[]",
+            "[[], [], []]",
+            "null",
+            r#"{"unexpected": true}"#,
+            r#"{"require_locked_flag": false}"#,
+            r#"{"required_workflows": "ci.yml"}"#,
+            r#"{"required_triggers": [1]}"#,
+            r#"{"required_triggers": null}"#,
+            r#"{"required_workflows": [], "required_workflows": []}"#,
+            r#"{"rules": {}}"#,
+            r#"{"rules": [["a", "script.txt", ["required"], []]]}"#,
+            r#"{"rules": [{"id": "a", "file": "script.txt", "contains": ["required"], "other": true}]}"#,
+            r#"{"rules": [{"id": "a", "file": "script.txt", "contains": "private wrong type"}]}"#,
+            r#"{"rules": [{"id": "a", "file": "script.txt", "not_contains": ["private invalid\nneedle"]}]}"#,
+            r#"{"rules": [{"id": "a", "file": "../script.txt", "contains": ["required"]}]}"#,
+        ] {
+            write_fixture(root, LEGACY_CONFIG_FILE, invalid);
+            let error = check_workspace(root, Some(Preset::Ci), None).unwrap_err();
+            assert!(matches!(error, CheckError::InvalidConfig(_)), "{invalid}");
+            assert!(!error.to_string().contains("private"));
+        }
+
+        let file = fs::File::create(root.join(LEGACY_CONFIG_FILE)).unwrap();
+        file.set_len(4 * 1024 * 1024 + 1).unwrap();
+        drop(file);
+        assert!(matches!(check_workspace(root, Some(Preset::Ci), None),
+            Err(CheckError::InvalidConfig(message)) if message.contains("read limit")));
+    }
+
+    #[test]
+    fn gate_prioritizes_workspace_relative_params_and_appends_rules() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        write_fixture(root, CONFIG_FILE, "[ci]\nrequired_workflows = ['toml.yml']");
+        write_fixture(root, LEGACY_CONFIG_FILE, "{}");
+        write_fixture(root, "config/params.json", json!({
+            "required_workflows": ["File.YML"],
+            "required_triggers": ["schedule"],
+            "rules": [{"id": "original.v1", "file": "script.txt", "contains": [" padded "], "not_contains": ["skip"]}],
+        }).to_string());
+        assert!(matches!(
+            resolve_gate_ci(root, &GateCiOptions::default()),
+            Err(CheckError::InvalidConfig(_))
+        ));
+
+        let mut options = GateCiOptions {
+            params_file: Some("config/params.json".into()),
+            ..GateCiOptions::default()
+        };
+        let gate = resolve_gate_ci(root, &options).unwrap();
+        assert_eq!(
+            gate.config_source,
+            Some(root.canonicalize().unwrap().join("config/params.json"))
+        );
+        assert_eq!(gate.required_workflows, ["File.YML"]);
+        assert_eq!(gate.required_triggers, ["schedule"]);
+        assert!(gate.has_ci_intent);
+        assert_eq!(
+            gate.rules,
+            [CiRule {
+                id: "original.v1".into(),
+                file: "script.txt".into(),
+                contains: vec![" padded ".into()],
+                not_contains: vec!["skip".into()],
+            }]
+        );
+
+        options.ignore_config = true;
+        options.workflows = Some(vec!["Override.YaML".into()]);
+        options.no_default_triggers = true;
+        options
+            .additional_rules
+            .push(ci_rule("appended", "script.txt"));
+        let overridden = resolve_gate_ci(root, &options).unwrap();
+        assert_eq!(overridden.config_source, gate.config_source);
+        assert_eq!(overridden.required_workflows, ["Override.YaML"]);
+        assert_eq!(overridden.required_triggers, ["schedule"]);
+        assert_eq!(
+            overridden.rules,
+            [gate.rules[0].clone(), options.additional_rules[0].clone()]
+        );
+
+        options.workflows = None;
+        options.triggers = Some(Vec::new());
+        let overridden = resolve_gate_ci(root, &options).unwrap();
+        assert_eq!(overridden.required_workflows, ["File.YML"]);
+        assert!(overridden.required_triggers.is_empty());
+        options.additional_rules[0].id = "original.v1".into();
+        assert!(matches!(resolve_gate_ci(root, &options),
+            Err(CheckError::InvalidConfig(message)) if message.contains("duplicate ci.rules ID")));
+
+        options.additional_rules.clear();
+        options.params_file = Some(root.join("config/params.json"));
+        assert!(resolve_gate_ci(root, &options).is_ok());
+        write_fixture(
+            root,
+            "config/params.json",
+            r#"{"required_triggers": "schedule"}"#,
+        );
+        assert!(matches!(
+            resolve_gate_ci(root, &options),
+            Err(CheckError::InvalidConfig(_))
+        ));
+        options.params_file = Some("config/missing.json".into());
+        assert!(matches!(
+            resolve_gate_ci(root, &options),
+            Err(CheckError::InvalidConfig(_))
+        ));
+    }
+
+    #[test]
+    fn gate_ignore_config_uses_legacy_discovery_and_trigger_defaults() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        write_fixture(root, CONFIG_FILE, "invalid TOML");
+        write_fixture(root, LEGACY_CONFIG_FILE, "invalid JSON");
+        let mut options = GateCiOptions {
+            ignore_config: true,
+            ..GateCiOptions::default()
+        };
+        let gate = resolve_gate_ci(root, &options).unwrap();
+        assert_eq!(gate.config_source, None);
+        assert!(!gate.has_ci_intent);
+        assert!(gate.required_workflows.is_empty());
+        assert!(gate.required_triggers.is_empty());
+        options.triggers = Some(vec!["schedule".into()]);
+        assert!(!resolve_gate_ci(root, &options).unwrap().has_ci_intent);
+        options.triggers = None;
+
+        write_fixture(root, ".github/workflows/nested/ignore.yaml", "");
+        write_fixture(root, ".github/workflows/CI.YaMl", "");
+        let gate = resolve_gate_ci(root, &options).unwrap();
+        assert_eq!(gate.config_source, None);
+        assert!(gate.has_ci_intent);
+        assert_eq!(gate.required_workflows, ["CI.YaMl"]);
+        assert_eq!(gate.required_triggers, ["push", "pull_request"]);
+
+        options.no_default_triggers = true;
+        assert!(
+            resolve_gate_ci(root, &options)
+                .unwrap()
+                .required_triggers
+                .is_empty()
+        );
+        options.triggers = Some(vec!["schedule".into()]);
+        assert_eq!(
+            resolve_gate_ci(root, &options).unwrap().required_triggers,
+            ["schedule"]
+        );
+
+        options.no_default_triggers = false;
+        options.triggers = None;
+        write_fixture(root, ".github/workflows/build.yml", "");
+        let gate = resolve_gate_ci(root, &options).unwrap();
+        assert_eq!(gate.required_workflows, ["build.yml", "CI.YaMl"]);
+        assert!(gate.required_triggers.is_empty());
+        options.workflows = Some(vec!["other.yml".into()]);
+        assert!(
+            resolve_gate_ci(root, &options)
+                .unwrap()
+                .required_triggers
+                .is_empty()
+        );
+        options.workflows = Some(vec!["Ci.YML".into()]);
+        assert_eq!(
+            resolve_gate_ci(root, &options).unwrap().required_triggers,
+            ["push", "pull_request"]
+        );
     }
 }
