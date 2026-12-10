@@ -334,6 +334,62 @@ fn validate_config(config: &CheckConfig) -> Result<(), CheckError> {
             )));
         }
     }
+    validate_ci_rules(&config.ci.rules)
+}
+
+fn validate_ci_rules(rules: &[CiRule]) -> Result<(), CheckError> {
+    let mut ids = BTreeSet::new();
+    for rule in rules {
+        if rule.id.is_empty()
+            || !rule
+                .id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        {
+            return Err(CheckError::InvalidConfig(format!(
+                "ci.rules ID {:?} must be non-empty and use only ASCII letters, digits, '_', '-', or '.'",
+                rule.id
+            )));
+        }
+        if !ids.insert(rule.id.as_str()) {
+            return Err(CheckError::InvalidConfig(format!(
+                "duplicate ci.rules ID {:?}",
+                rule.id
+            )));
+        }
+        if rule.file.contains(['\\', ':'])
+            || rule.file.contains(char::is_control)
+            || rule
+                .file
+                .split('/')
+                .any(|component| matches!(component, "" | "." | ".."))
+        {
+            return Err(CheckError::InvalidConfig(format!(
+                "ci.rules entry {:?} has a noncanonical file path {:?}",
+                rule.id, rule.file
+            )));
+        }
+        if rule.contains.is_empty() && rule.not_contains.is_empty() {
+            return Err(CheckError::InvalidConfig(format!(
+                "ci.rules entry {:?} requires at least one contains or not_contains needle",
+                rule.id
+            )));
+        }
+        for (field, needles) in [
+            ("contains", &rule.contains),
+            ("not_contains", &rule.not_contains),
+        ] {
+            if needles
+                .iter()
+                .any(|needle| needle.trim().is_empty() || needle.contains(char::is_control))
+            {
+                return Err(CheckError::InvalidConfig(format!(
+                    "ci.rules entry {:?} requires non-blank {field} needles without control characters",
+                    rule.id
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -581,6 +637,150 @@ disable = ["git.clean_worktree"]
         );
         let serialized = toml::to_string(&config).unwrap();
         assert_eq!(toml::from_str::<CheckConfig>(&serialized).unwrap(), config);
+    }
+
+    fn ci_rule(id: &str, file: &str) -> CiRule {
+        CiRule {
+            id: id.into(),
+            file: file.into(),
+            contains: vec!["cargo test".into()],
+            not_contains: Vec::new(),
+        }
+    }
+
+    fn validate_rule_config(rules: Vec<CiRule>) -> Result<(), CheckError> {
+        validate_config(&CheckConfig {
+            ci: CiConfig {
+                rules,
+                ..CiConfig::default()
+            },
+            ..CheckConfig::default()
+        })
+    }
+
+    #[test]
+    fn config_validates_ci_rule_ids() {
+        for id in ["a", "Build_2-check.v1"] {
+            validate_rule_config(vec![ci_rule(id, "ci.yml")]).unwrap();
+        }
+        for id in [
+            "",
+            "caf\u{e9}",
+            "two words",
+            "rule\t",
+            "rule\u{7f}",
+            "rule+1",
+        ] {
+            assert!(
+                matches!(
+                    validate_rule_config(vec![ci_rule(id, "ci.yml")]),
+                    Err(CheckError::InvalidConfig(message)) if message.contains("ci.rules ID")
+                ),
+                "expected an invalid CI rule ID for {id:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn config_rejects_duplicate_ci_rule_ids() {
+        validate_rule_config(vec![
+            ci_rule("Test", "ci.yml"),
+            ci_rule("test", "other.yml"),
+        ])
+        .unwrap();
+        assert!(matches!(
+            validate_rule_config(vec![ci_rule("test", "ci.yml"), ci_rule("test", "other.yml")]),
+            Err(CheckError::InvalidConfig(message))
+                if message.contains("duplicate ci.rules ID \"test\"")
+        ));
+    }
+
+    #[test]
+    fn config_validates_ci_rule_paths() {
+        for file in [
+            "ci.yml",
+            ".github/workflows/ci.yml",
+            "tests/build..test.yml",
+        ] {
+            validate_rule_config(vec![ci_rule("test", file)]).unwrap();
+        }
+        for file in [
+            "",
+            "/ci.yml",
+            "//server/share/ci.yml",
+            "C:/ci.yml",
+            "C:ci.yml",
+            "ci.yml:stream",
+            r"workflows\ci.yml",
+            r"\ci.yml",
+            "ci\0.yml",
+            "ci\u{0085}.yml",
+            ".",
+            "..",
+            "./ci.yml",
+            "../ci.yml",
+            "workflows/./ci.yml",
+            "workflows/../ci.yml",
+            "workflows//ci.yml",
+            "workflows/ci.yml/",
+        ] {
+            assert!(
+                matches!(
+                    validate_rule_config(vec![ci_rule("test", file)]),
+                    Err(CheckError::InvalidConfig(message))
+                        if message.contains("noncanonical file path")
+                ),
+                "expected an invalid CI rule path for {file:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn config_validates_ci_rule_needles_without_exposing_them() {
+        let cases: &[(&[&str], &[&str], Option<&str>)] = &[
+            (&[" cargo test "], &[], None),
+            (&[], &["continue-on-error: true"], None),
+            (&["build"], &["skip"], None),
+            (&[], &[], Some("at least one")),
+            (&[""], &["skip"], Some("non-blank contains needles")),
+            (&["   "], &[], Some("non-blank contains needles")),
+            (
+                &["private content\nmore"],
+                &[],
+                Some("non-blank contains needles"),
+            ),
+            (
+                &["build"],
+                &["\u{2003}"],
+                Some("non-blank not_contains needles"),
+            ),
+            (
+                &["build"],
+                &["private content\0"],
+                Some("non-blank not_contains needles"),
+            ),
+            (
+                &["build"],
+                &["skip", "private content\u{0085}more"],
+                Some("non-blank not_contains needles"),
+            ),
+        ];
+        for (index, &(contains, not_contains, expected_error)) in cases.iter().enumerate() {
+            let rule = CiRule {
+                contains: contains.iter().map(|&needle| needle.into()).collect(),
+                not_contains: not_contains.iter().map(|&needle| needle.into()).collect(),
+                ..ci_rule("test", "ci.yml")
+            };
+            match (validate_rule_config(vec![rule]), expected_error) {
+                (Ok(()), None) => {}
+                (Err(CheckError::InvalidConfig(message)), Some(expected)) => {
+                    assert!(message.contains(expected), "case {index}: {message}");
+                    assert!(message.contains("\"test\""), "case {index}: {message}");
+                    assert!(!message.contains("private content"), "case {index}");
+                }
+                (result, _) => panic!("case {index}: expected {expected_error:?}, got {result:?}"),
+            }
+        }
     }
 
     #[test]
