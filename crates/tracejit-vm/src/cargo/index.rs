@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 use super::{
-    Dependency, DependencySource, Member, Workspace, inherited_string, member_manifest_path,
-    parse_dependency,
+    Dependency, DependencySource, Member, Workspace, inherited_string, inherits_workspace,
+    member_manifest_path, parse_dependency,
 };
 
 /// A view of the manifests and resolved declarations from a successful preflight.
@@ -14,7 +14,29 @@ pub(crate) struct WorkspaceIndex<'a> {
     pub(super) manifest_reads: &'a BTreeMap<String, String>,
 }
 
-impl WorkspaceIndex<'_> {
+impl<'a> WorkspaceIndex<'a> {
+    /// Resolve a flattened package field and indicate whether it was inherited.
+    pub(crate) fn package_field(
+        &self,
+        member: &'a Member,
+        field: &str,
+    ) -> Result<(Option<&'a toml::Value>, bool), String> {
+        match member.package_fields.get(field) {
+            Some(toml::Value::Table(table)) if inherits_workspace(table) => Ok((
+                self.workspace
+                    .package
+                    .as_ref()
+                    .and_then(|package| package.fields.get(field)),
+                true,
+            )),
+            Some(toml::Value::Table(_)) => Err(format!(
+                "{}: package.{field} can only inherit with '{field}.workspace = true'.",
+                member.manifest
+            )),
+            value => Ok((value, false)),
+        }
+    }
+
     pub(crate) fn source_identity(
         &self,
         dependency: &Dependency,
