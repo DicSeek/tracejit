@@ -1,12 +1,17 @@
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Component, Path};
 
-use super::{Dependency, DependencySource, Member, Workspace, inherited_string, parse_dependency};
+use super::{
+    Dependency, DependencySource, Member, Workspace, inherited_string, member_manifest_path,
+    parse_dependency,
+};
 
 /// A view of the manifests and resolved declarations from a successful preflight.
 pub(crate) struct WorkspaceIndex<'a> {
     pub(crate) workspace: &'a Workspace,
     pub(crate) members: &'a [&'a Member],
     pub(super) root: &'a Path,
+    pub(super) manifest_reads: &'a BTreeMap<String, String>,
 }
 
 impl WorkspaceIndex<'_> {
@@ -27,6 +32,46 @@ impl WorkspaceIndex<'_> {
             }
             source => source.clone(),
         }
+    }
+
+    /// Returns true for a relative path dependency with a manifest read by preflight.
+    pub(crate) fn validate_path_dependency(
+        &self,
+        dependency: &Dependency,
+        member: &Member,
+    ) -> Result<bool, &'static str> {
+        const UNSAFE_PATH: &str = "must use a relative path within the workspace";
+        let DependencySource::Path { path } = &dependency.source else {
+            return Ok(false);
+        };
+        let path_text = path.to_str().ok_or(UNSAFE_PATH)?;
+        if path_text.starts_with('\\')
+            || matches!(path_text.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+        {
+            return Err(UNSAFE_PATH);
+        }
+        let mut depth = Path::new(dependency.declaration_dir(&member.path))
+            .components()
+            .filter(|part| matches!(part, Component::Normal(_)))
+            .count();
+        for part in path.components() {
+            match part {
+                Component::Normal(_) => depth += 1,
+                Component::ParentDir => depth = depth.checked_sub(1).ok_or(UNSAFE_PATH)?,
+                Component::CurDir => {}
+                Component::Prefix(_) | Component::RootDir => return Err(UNSAFE_PATH),
+            }
+        }
+        let directory = dependency
+            .workspace_path(self.root, &member.path)
+            .ok_or(UNSAFE_PATH)?;
+        if !self
+            .manifest_reads
+            .contains_key(&member_manifest_path(&directory))
+        {
+            return Err("has no readable Cargo.toml");
+        }
+        Ok(true)
     }
 }
 

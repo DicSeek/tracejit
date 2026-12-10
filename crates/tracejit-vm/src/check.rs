@@ -4,6 +4,7 @@ mod dep_drift;
 mod license_text_present;
 mod locked_flag;
 mod msrv_consistency;
+mod path_dep_publishable;
 mod workspace_inherit;
 
 use std::collections::BTreeSet;
@@ -61,6 +62,7 @@ pub fn check_ids() -> impl Iterator<Item = &'static str> {
             workspace_inherit::ID,
             msrv_consistency::ID,
             dep_drift::ID,
+            path_dep_publishable::ID,
         ])
         .chain(CI_CHECKS.iter().map(|(id, _)| *id))
         .chain([locked_flag::ID, CLEAN_WORKTREE])
@@ -813,12 +815,14 @@ fn run_cargo_checks(
         .peekable();
     let check_inheritance = selected.contains(workspace_inherit::ID);
     let check_drift = selected.contains(dep_drift::ID);
+    let check_publishable = selected.contains(path_dep_publishable::ID);
     let check_msrv = selected.contains(msrv_consistency::ID);
     let inspect_msrv = check_msrv && config.cargo.msrv_consistency;
     if check_msrv && !inspect_msrv {
         results.push(CheckResult::new(msrv_consistency::ID));
     }
-    if groups.peek().is_none() && !check_inheritance && !check_drift && !inspect_msrv {
+    let inspect_index = check_inheritance || check_drift || check_publishable || inspect_msrv;
+    if groups.peek().is_none() && !inspect_index {
         return Ok(None);
     }
     let params = json!({
@@ -827,6 +831,7 @@ fn run_cargo_checks(
     });
     let mut inheritance = None;
     let mut drift = None;
+    let mut publishable = None;
     let mut msrv = Ok(None);
     let mut inspect = |index: cargo::WorkspaceIndex<'_>| {
         if inspect_msrv {
@@ -834,6 +839,9 @@ fn run_cargo_checks(
         }
         if check_drift {
             drift = Some(dep_drift::run(&index));
+        }
+        if check_publishable {
+            publishable = Some(path_dep_publishable::run(&index));
         }
         if check_inheritance {
             inheritance = Some(workspace_inherit::run(index));
@@ -843,7 +851,7 @@ fn run_cargo_checks(
         root,
         root_display.into(),
         &params,
-        (check_inheritance || check_drift || inspect_msrv).then_some(&mut inspect),
+        inspect_index.then_some(&mut inspect),
     )
     .map_err(|error| CheckError::Unavailable("Cargo workspace", error))?;
     let report = match outcome {
@@ -860,6 +868,9 @@ fn run_cargo_checks(
     }
     if let Some(result) = drift {
         results.push(result.map_err(|error| CheckError::Unavailable("Cargo workspace", error))?);
+    }
+    if let Some(result) = publishable {
+        results.push(result?);
     }
     for &(id, native_ids) in groups {
         let mut result = CheckResult::new(id);
