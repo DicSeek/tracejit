@@ -800,6 +800,7 @@ fn run_inner(
             workspace,
             members: &members,
             root: &dependency_root,
+            manifest_reads: fs.read_set(),
         });
     }
     Ok(PreflightOutcome::Report {
@@ -1107,12 +1108,17 @@ impl Dependency {
         let DependencySource::Path { path } = &self.source else {
             return None;
         };
-        let base = if self.workspace_inherited {
+        Some(normalize_path(
+            &root.join(self.declaration_dir(member)).join(path),
+        ))
+    }
+
+    fn declaration_dir<'a>(&self, member: &'a str) -> &'a str {
+        if self.workspace_inherited {
             "."
         } else {
             member
-        };
-        Some(normalize_path(&root.join(base).join(path)))
+        }
     }
 
     fn workspace_path(&self, root: &Path, member: &str) -> Option<String> {
