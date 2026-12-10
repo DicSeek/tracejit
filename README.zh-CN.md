@@ -34,10 +34,12 @@ Windows 上使用 `target\release\tracejit.exe`。通过 `check --workspace-root
 
 `tracejit init` 在工作区根目录创建可选的 `.tracejit.toml`。使用 `tracejit init --migrate`
 将 `.tracejit-ci.json` 中的 CI 设置和文本匹配规则复制到 TOML。
-默认预设 `rust-personal` 检查 Cargo 元数据和依赖、锁文件、许可元数据和正文、GitHub
-Actions 工作流以及 Git 跟踪文件。`ci` 预设运行工作流检查，`release` 预设还要求 Git
-工作区干净。
-`--preset` 可覆盖配置文件中的预设。
+默认预设 `rust-personal` 涵盖 Cargo 预检、锁文件、工作区继承、依赖漂移、MSRV 一致性、
+路径依赖的可发布性、发布元数据完整性、许可 SPDX 元数据和正文、CI 工作流是否存在、
+触发器、`--locked` 和已配置的文本匹配规则。它还会标记含有私钥头、超出大小限制或文件名为
+`.env` 的 Git 跟踪文件。`ci` 预设选择 `ci.*` 检查项，`release` 在 `rust-personal` 的
+基础上增加 `git.clean_worktree`，要求 Git 工作区干净。`--preset` 可覆盖配置文件中的预设，
+`tracejit list` 列出全部 17 个检查 ID。
 
 ```toml
 preset = "rust-personal"
@@ -47,10 +49,22 @@ spdx = "GPL-3.0-only"
 
 [cargo]
 require_lockfile = true
+msrv_consistency = true
 
 [ci]
 required_workflows = ["ci.yml"]
+required_triggers = ["push", "pull_request"]
 gate_scope_required_workflows = true
+require_locked_flag = true
+
+[[ci.rules]]
+id = "locked-tests"
+file = ".github/workflows/ci.yml"
+contains = ["cargo test --locked"]
+not_contains = ["continue-on-error: true"]
+
+[checks]
+disable = []
 ```
 
 省略 `ci.required_workflows` 时会自动发现 `.github/workflows` 下的工作流。设置
@@ -58,10 +72,16 @@ gate_scope_required_workflows = true
 都会对所有已发现的工作流检查触发器和 `--locked`。列表非空时，这两项检查只针对所列文件。
 省略 `ci.required_triggers` 时默认要求 `push` 和 `pull_request`。设置
 `required_triggers = []` 可清空触发器要求。
+`ci.require_locked_flag` 默认要求工作流步骤中直接运行的 `cargo build`、`cargo test`
+和 `cargo clippy` 命令使用 `--locked`。
 
 设置 `ci.gate_scope_required_workflows = true` 后，原生 Gate 的触发器检查也限定在非空的
 有效工作流列表内。本仓库用此设置将 `ci.yml` 作为正式 CI，`fuzz.yml` 每周定时运行，
 也可手动触发。
+
+每条 `[[ci.rules]]` 规则需要唯一的 `id` 和相对于工作区的 `file` 路径。`contains` 和
+`not_contains` 分别列出必须出现和禁止出现的字面字符串，每条规则至少需提供一个。
+`checks.disable` 让预设跳过列出的检查 ID，并禁止通过 `--check` 显式选择这些 ID。
 
 `docs.readme_links` 检查 `README.md` 中的相对链接。`rust.leftovers` 检查生产 Rust 代码中的
 `dbg!`、`todo!` 和 `unimplemented!`。两项检查均需显式选择。使用
@@ -115,8 +135,8 @@ cargo test --workspace --all-features --locked
 [试点结果](https://github.com/DicSeek/tracejit/tree/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06)。
 [实验报告](docs/EXPERIMENTS_AND_FAILURES.md)记录了结果和失败案例。
 
-参见[质量检查与复现命令](docs/QUALITY.md)、[交付测量](docs/PERSONAL_TOOL_DELIVERY.md)、
-[Cargo 支持范围](docs/CARGO_SUPPORT.md)和
+参见[变更日志](CHANGELOG.md)、[质量检查与复现命令](docs/QUALITY.md)、
+[交付测量](docs/PERSONAL_TOOL_DELIVERY.md)、[Cargo 支持范围](docs/CARGO_SUPPORT.md)和
 [安全说明](docs/SECURITY.md)。
 
 项目采用 [GPL-3.0-only](LICENSE) 许可。参见[第三方许可审计](docs/THIRD_PARTY_LICENSES.md)。

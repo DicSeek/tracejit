@@ -35,11 +35,14 @@ checks.
 
 `tracejit init` creates an optional `.tracejit.toml` at the workspace root.
 Use `tracejit init --migrate` to copy CI settings and literal rules from
-`.tracejit-ci.json` into TOML. By default,
-`rust-personal` checks Cargo metadata and dependencies, the lockfile, license
-metadata and text, GitHub Actions workflows, and tracked file policy. The `ci`
-preset selects workflow checks. The `release` preset also requires a clean Git
-worktree. `--preset` overrides the configured preset.
+`.tracejit-ci.json` into TOML. The default `rust-personal` preset covers Cargo
+preflight, the lockfile, workspace inheritance, dependency drift, MSRV consistency,
+publishable path dependencies, release metadata completeness, license SPDX metadata
+and text, CI workflow presence, triggers, `--locked`, and configured literal rules.
+It flags Git-tracked files that contain private key headers, exceed size limits,
+or are named `.env`. The `ci` preset selects the `ci.*` checks. The `release`
+preset adds `git.clean_worktree` to `rust-personal`, requiring a clean Git worktree.
+`--preset` overrides the configured preset. `tracejit list` prints all 17 check IDs.
 
 ```toml
 preset = "rust-personal"
@@ -49,10 +52,22 @@ spdx = "GPL-3.0-only"
 
 [cargo]
 require_lockfile = true
+msrv_consistency = true
 
 [ci]
 required_workflows = ["ci.yml"]
+required_triggers = ["push", "pull_request"]
 gate_scope_required_workflows = true
+require_locked_flag = true
+
+[[ci.rules]]
+id = "locked-tests"
+file = ".github/workflows/ci.yml"
+contains = ["cargo test --locked"]
+not_contains = ["continue-on-error: true"]
+
+[checks]
+disable = []
 ```
 
 Omitting `ci.required_workflows` discovers workflows under `.github/workflows`.
@@ -61,10 +76,17 @@ check. In both cases, trigger and `--locked` checks cover all discovered workflo
 A nonempty list scopes those checks to the listed files. Omitting
 `ci.required_triggers` defaults to `push` and `pull_request`. Set
 `required_triggers = []` to clear the trigger requirements.
+`ci.require_locked_flag` defaults to requiring `--locked` for direct `cargo build`,
+`cargo test`, and `cargo clippy` commands in workflow steps.
 
 Set `ci.gate_scope_required_workflows = true` to scope native Gate trigger checks
 to a nonempty effective workflow list. TraceJIT uses this with `ci.yml` for formal
 CI and gives `fuzz.yml` its own weekly and manual triggers.
+
+Each `[[ci.rules]]` entry has a unique `id`, a workspace-relative `file`, and
+at least one required (`contains`) or forbidden (`not_contains`) literal string.
+`checks.disable` omits the listed IDs from presets and rejects explicit
+`--check` requests for them.
 
 `docs.readme_links` checks relative links in `README.md`. `rust.leftovers`
 looks for `dbg!`, `todo!`, and `unimplemented!` in production Rust code. Both
@@ -124,7 +146,7 @@ for the offline demo. The [pilot archive tag](https://github.com/DicSeek/traceji
 contains the [pilot results](https://github.com/DicSeek/tracejit/tree/research-pilot-2026-12/benchmarks/results/pilot-2026-12-06).
 The [experiment report](docs/EXPERIMENTS_AND_FAILURES.md) documents the findings.
 
-See the [quality checks and replay commands](docs/QUALITY.md),
+See the [changelog](CHANGELOG.md), [quality checks and replay commands](docs/QUALITY.md),
 [delivery measurements](docs/PERSONAL_TOOL_DELIVERY.md),
 [Cargo support contract](docs/CARGO_SUPPORT.md), and [security notes](docs/SECURITY.md).
 
