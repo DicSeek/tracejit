@@ -1,0 +1,5 @@
+---
+source: bins/tracejit/tests/check_output.rs
+expression: fixture.text(0, &[])
+---
+tracejit check: PASS 3/3 (<elapsed> ms)

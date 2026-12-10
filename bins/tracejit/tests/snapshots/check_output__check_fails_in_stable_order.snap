@@ -1,0 +1,7 @@
+---
+source: bins/tracejit/tests/check_output.rs
+expression: fixture.text(1, &args)
+---
+tracejit check: FAIL 2/2 (<elapsed> ms)
+  FAIL ci.locked_flag  .github/workflows/verify.yml: job "test", step 1 must use --locked for Cargo build, test, and clippy commands.
+  FAIL docs.readme_links  README.md:3: missing link target.

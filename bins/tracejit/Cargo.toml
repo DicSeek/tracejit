@@ -44,3 +44,6 @@ tracejit-ingest = { path = "../../crates/tracejit-ingest", optional = true }
 tracejit-mcp = { path = "../../crates/tracejit-mcp" }
 tracejit-vm = { path = "../../crates/tracejit-vm" }
 
+[dev-dependencies]
+insta = { version = "1.49.0", default-features = false }
+
