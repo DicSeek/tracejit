@@ -16,6 +16,7 @@ workspace = true
 
 [features]
 experimental = ["dep:jsonschema", "tracejit-core/experimental"]
+fuzzing = []
 
 [dependencies]
 cap-std.workspace = true

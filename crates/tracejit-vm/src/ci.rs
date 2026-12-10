@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use tracejit_core::{Checkpoint, CompletedStep, DeoptReason, GuardCategory};
 
 use crate::reader::ReadOnlyFs;
+#[cfg(feature = "fuzzing")]
+pub(crate) use workflow_index::parse_workflow;
 use workflow_index::{LoadError, sort_workflow_names};
 pub(crate) use workflow_index::{Workflow, WorkflowIndex, has_workflow_extension};
 
@@ -499,6 +501,25 @@ jobs:
             run_for_check(root.path(), "root".into(), &params(&[], &[])).unwrap(),
             CiOutcome::Deopt { reason, .. } if reason.diagnostic.contains("bad.YML is not valid YAML")
         ));
+    }
+
+    #[test]
+    fn boolean_triggers_deopt_before_policy_checks() {
+        let (root, directory) = workspace();
+        let path = directory.join("ci.yml");
+        let params = params(&[], &[]);
+        for trigger in ["true", "[push, true]", "{true: null}"] {
+            fs::write(&path, format!("on: {trigger}\njobs: {{}}\n")).unwrap();
+            let outcome = run_for_check(root.path(), "root".into(), &params).unwrap();
+            let CiOutcome::Deopt { reason, .. } = outcome else {
+                panic!("expected a workflow input error for {trigger}, got {outcome:?}");
+            };
+            assert_eq!(reason.guard_id, "ci.github_actions");
+            assert_eq!(
+                reason.diagnostic,
+                ".github/workflows/ci.yml has no supported top-level 'on' trigger declaration."
+            );
+        }
     }
 
     #[test]
