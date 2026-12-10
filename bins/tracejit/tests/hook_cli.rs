@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use tempfile::TempDir;
+use tracejit_vm::check::check_ids;
 use tracejit_vm::stats::{RunRecord, RunSource, RunStatus};
 
 const BIN: &str = env!("CARGO_BIN_EXE_tracejit");
@@ -71,10 +72,19 @@ impl Fixture {
         let workflow = self.root.join(".github/workflows/ci.yml");
         fs::create_dir_all(workflow.parent().unwrap()).unwrap();
         fs::write(workflow, "on: [push, pull_request]\njobs: {}\n").unwrap();
+        let checked = [
+            "ci.required_workflows",
+            "ci.required_triggers",
+            "git.clean_worktree",
+        ];
+        let disabled = check_ids()
+            .filter(|id| !checked.contains(id))
+            .collect::<Vec<_>>();
         fs::write(
             self.root.join(".tracejit.toml"),
-            "preset = 'ci'\n[checks]\ndisable = ['cargo.preflight', 'cargo.lockfile', 'license.spdx_metadata']\n",
-        ).unwrap();
+            format!("preset = 'ci'\n[checks]\ndisable = {disabled:?}\n"),
+        )
+        .unwrap();
         success(self.git(&self.root).args(["add", "."]));
         success(self.git(&self.root).args([
             "-c",

@@ -48,8 +48,8 @@ mod tests {
 
     use super::*;
     use crate::check::{
-        CONFIG_FILE, CheckConfig, CheckReport, Preset, check_ids, check_workspace, select_checks,
-        validate_config,
+        CARGO_CHECKS, CONFIG_FILE, CheckConfig, CheckReport, ChecksConfig, Preset, check_ids,
+        check_workspace, select_checks, validate_config,
     };
 
     const GPL_V3_TEXT: &str = include_str!("../../../../LICENSE");
@@ -130,7 +130,13 @@ mod tests {
 
     #[test]
     fn registry_enables_license_text_in_cargo_presets_and_accepts_disable() {
-        let config = CheckConfig::default();
+        let config = CheckConfig {
+            preset: Preset::Ci,
+            checks: ChecksConfig {
+                disable: CARGO_CHECKS.iter().map(|(id, _)| (*id).into()).collect(),
+            },
+            ..CheckConfig::default()
+        };
         let mut disabled = CheckConfig::default();
         disabled.checks.disable.push(ID.into());
         validate_config(&disabled).unwrap();

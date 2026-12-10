@@ -1,3 +1,5 @@
+mod index;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -8,6 +10,7 @@ use tracejit_core::{Checkpoint, CompletedStep, DeoptReason, GuardCategory};
 
 use crate::git::{self, GitState};
 use crate::reader::{ReadError, ReadOnlyFs, has_glob_metacharacters};
+pub(crate) use index::WorkspaceIndex;
 
 #[derive(Debug, Deserialize)]
 struct Manifest {
@@ -18,27 +21,29 @@ struct Manifest {
 }
 
 #[derive(Debug, Deserialize)]
-struct Workspace {
+pub(crate) struct Workspace {
     #[serde(default)]
     members: Vec<String>,
     #[serde(default)]
     exclude: Vec<String>,
-    package: Option<WorkspacePackage>,
+    pub(crate) package: Option<WorkspacePackage>,
     #[serde(default)]
-    dependencies: BTreeMap<String, toml::Value>,
+    pub(crate) dependencies: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Debug, Deserialize)]
-struct WorkspacePackage {
-    version: Option<String>,
-    license: Option<String>,
+pub(crate) struct WorkspacePackage {
+    pub(crate) version: Option<String>,
+    pub(crate) license: Option<String>,
+    #[serde(flatten)]
+    pub(crate) fields: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Debug, Deserialize)]
 struct Package {
     name: Option<String>,
-    version: Option<toml::Value>,
-    license: Option<toml::Value>,
+    #[serde(flatten)]
+    fields: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -55,38 +60,33 @@ struct LockPackage {
 }
 
 #[derive(Debug, Clone)]
-struct Member {
-    name: String,
+pub(crate) struct Member {
+    pub(crate) name: String,
     path: String,
-    manifest: String,
+    pub(crate) manifest: String,
     version: String,
     license: String,
     workspace_inherited_version: bool,
     workspace_inherited_license: bool,
-    declared_deps: Vec<Dependency>,
+    pub(crate) declared_deps: Vec<Dependency>,
+    pub(crate) package_fields: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Debug, Clone)]
-struct Dependency {
-    name: String,
-    package: String,
-    source: DependencySource,
-    declaration: String,
-    workspace_inherited: bool,
+pub(crate) struct Dependency {
+    pub(crate) name: String,
+    pub(crate) package: String,
+    pub(crate) source: DependencySource,
+    pub(crate) declaration: String,
+    pub(crate) workspace_inherited: bool,
+    version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum DependencySource {
-    Registry {
-        version: Option<String>,
-        source: Option<String>,
-    },
-    Git {
-        url: String,
-    },
-    Path {
-        path: String,
-    },
+pub(crate) enum DependencySource {
+    Registry { source: Option<String> },
+    Git { url: String },
+    Path { path: String },
     Workspace,
 }
 
@@ -105,7 +105,7 @@ pub enum PreflightOutcome {
 }
 
 pub fn run(root: &Path, root_display: String, params: &Value) -> Result<PreflightOutcome, String> {
-    run_inner(root, root_display, params, true)
+    run_inner(root, root_display, params, true, None)
 }
 
 /// Run the deterministic Cargo checks without inspecting Git state.
@@ -114,7 +114,16 @@ pub fn run_for_check(
     root_display: String,
     params: &Value,
 ) -> Result<PreflightOutcome, String> {
-    run_inner(root, root_display, params, false)
+    run_for_standard_checks(root, root_display, params, None)
+}
+
+pub(crate) fn run_for_standard_checks(
+    root: &Path,
+    root_display: String,
+    params: &Value,
+    inspect_index: Option<&mut dyn FnMut(WorkspaceIndex<'_>)>,
+) -> Result<PreflightOutcome, String> {
+    run_inner(root, root_display, params, false, inspect_index)
 }
 
 fn run_inner(
@@ -122,6 +131,7 @@ fn run_inner(
     root_display: String,
     params: &Value,
     inspect_git: bool,
+    inspect_index: Option<&mut dyn FnMut(WorkspaceIndex<'_>)>,
 ) -> Result<PreflightOutcome, String> {
     let require_lockfile = params
         .get("require_lockfile")
@@ -214,30 +224,36 @@ fn run_inner(
     let mut discovered = BTreeMap::new();
     while let Some(path) = member_paths.pop_first() {
         let manifest_path = member_manifest_path(&path);
-        let text = match fs
-            .ensure_directory(&path)
-            .and_then(|()| fs.read(&manifest_path))
-        {
-            Ok(text) => text,
-            Err(error) => {
-                return Ok(deopt(
-                    "cargo.workspace",
-                    &format!("Cannot read workspace member {manifest_path}: {error}"),
-                    (root, &fs, &git, completed, checkpoints),
-                    "Inspect missing or inaccessible member manifests.",
-                ));
-            }
-        };
-        let member_manifest: Manifest = match toml::from_str(&text) {
-            Ok(manifest) => manifest,
-            Err(error) => {
-                return Ok(deopt(
-                    "cargo.workspace",
-                    &format!("Cannot parse {manifest_path}: {error}"),
-                    (root, &fs, &git, completed, checkpoints),
-                    "Diagnose the malformed member manifest with the host.",
-                ));
-            }
+        let parsed_member;
+        let member_manifest = if path == "." {
+            &manifest
+        } else {
+            let text = match fs
+                .ensure_directory(&path)
+                .and_then(|()| fs.read(&manifest_path))
+            {
+                Ok(text) => text,
+                Err(error) => {
+                    return Ok(deopt(
+                        "cargo.workspace",
+                        &format!("Cannot read workspace member {manifest_path}: {error}"),
+                        (root, &fs, &git, completed, checkpoints),
+                        "Inspect missing or inaccessible member manifests.",
+                    ));
+                }
+            };
+            parsed_member = match toml::from_str(&text) {
+                Ok(manifest) => manifest,
+                Err(error) => {
+                    return Ok(deopt(
+                        "cargo.workspace",
+                        &format!("Cannot parse {manifest_path}: {error}"),
+                        (root, &fs, &git, completed, checkpoints),
+                        "Diagnose the malformed member manifest with the host.",
+                    ));
+                }
+            };
+            &parsed_member
         };
         if path != "." && member_manifest.workspace.is_some() {
             return Ok(deopt(
@@ -247,7 +263,7 @@ fn run_inner(
                 "Inspect workspace membership with the host.",
             ));
         }
-        if let Err(diagnostic) = validate_supported_tables(&member_manifest, false) {
+        if let Err(diagnostic) = validate_supported_tables(member_manifest, false) {
             return Ok(deopt(
                 "cargo.semantics",
                 &format!("{manifest_path}: {diagnostic}"),
@@ -272,11 +288,11 @@ fn run_inner(
             ));
         };
         let (version, version_inherited) = match inherited_string(
-            package.version.as_ref(),
+            package.fields.get("version"),
             workspace
                 .package
                 .as_ref()
-                .and_then(|package| package.version.as_ref()),
+                .and_then(|package| package.version.as_deref()),
             "version",
             &manifest_path,
         ) {
@@ -291,11 +307,11 @@ fn run_inner(
             }
         };
         let (license, license_inherited) = match inherited_string(
-            package.license.as_ref(),
+            package.fields.get("license"),
             workspace
                 .package
                 .as_ref()
-                .and_then(|package| package.license.as_ref()),
+                .and_then(|package| package.license.as_deref()),
             "license",
             &manifest_path,
         ) {
@@ -309,7 +325,7 @@ fn run_inner(
                 ));
             }
         };
-        let declared_deps = match collect_dependencies(&member_manifest, &workspace.dependencies) {
+        let declared_deps = match collect_dependencies(member_manifest, &workspace.dependencies) {
             Ok(dependencies) => dependencies,
             Err(diagnostic) => {
                 return Ok(deopt(
@@ -335,11 +351,16 @@ fn run_inner(
                 name,
                 path,
                 manifest: manifest_path,
-                version: version.unwrap_or_default(),
-                license: license.unwrap_or_default(),
+                version: version.unwrap_or_default().into(),
+                license: license.unwrap_or_default().into(),
                 workspace_inherited_version: version_inherited,
                 workspace_inherited_license: license_inherited,
                 declared_deps,
+                package_fields: if inspect_index.is_some() {
+                    package.fields.clone()
+                } else {
+                    BTreeMap::new()
+                },
             },
         );
     }
@@ -465,11 +486,10 @@ fn run_inner(
                     && match &dependency.source {
                         DependencySource::Registry {
                             source: Some(source),
-                            ..
                         } => {
                             package.source.as_deref() == Some(source) && package.version == version
                         }
-                        DependencySource::Registry { source: None, .. } => {
+                        DependencySource::Registry { source: None } => {
                             package
                                 .source
                                 .as_deref()
@@ -506,6 +526,7 @@ fn run_inner(
                     },
                     declaration: "workspace member".into(),
                     workspace_inherited: false,
+                    version: None,
                 },
             ) {
                 lock_diagnostics.push(format!(
@@ -517,20 +538,15 @@ fn run_inner(
                 if member_names.contains(&dependency.package) {
                     continue;
                 }
-                let registry_requirement = match &dependency.source {
-                    DependencySource::Registry { version, .. } => version.as_deref(),
-                    _ => None,
-                };
-                if let Some(requirement) = registry_requirement {
-                    let requirement = match VersionReq::parse(requirement) {
+                if matches!(dependency.source, DependencySource::Registry { .. })
+                    && let Some(requirement) = dependency.version_requirement()
+                {
+                    let requirement = match requirement {
                         Ok(requirement) => requirement,
-                        Err(_) => {
+                        Err(diagnostic) => {
                             return Ok(deopt(
                                 "cargo.semantics",
-                                &format!(
-                                    "Dependency {} has invalid semver requirement {requirement}.",
-                                    dependency.name
-                                ),
+                                &diagnostic,
                                 (root, &fs, &git, completed, checkpoints),
                                 "Review the dependency version requirement.",
                             ));
@@ -757,6 +773,12 @@ fn run_inner(
     });
     completed.push("assemble_report".into());
     let checkpoint = make_checkpoint(root, &fs, &git, checkpoints, vec![]);
+    if let Some(inspect_index) = inspect_index {
+        inspect_index(WorkspaceIndex {
+            workspace,
+            members: &members,
+        });
+    }
     Ok(PreflightOutcome::Report {
         report,
         checkpoint,
@@ -766,9 +788,10 @@ fn run_inner(
 
 fn dependency_json(dependency: &Dependency) -> Value {
     let (kind, requirement) = match &dependency.source {
-        DependencySource::Registry { version, source } => {
-            ("registry", json!({"version": version, "source": source}))
-        }
+        DependencySource::Registry { source } => (
+            "registry",
+            json!({"version": dependency.version, "source": source}),
+        ),
         DependencySource::Git { url } => ("git", json!({"url": url})),
         DependencySource::Path { path } => ("path", json!({"path": path})),
         DependencySource::Workspace => ("workspace", json!({})),
@@ -876,19 +899,19 @@ fn validate_supported_tables(manifest: &Manifest, root: bool) -> Result<(), Stri
     Ok(())
 }
 
-fn inherited_string(
-    value: Option<&toml::Value>,
-    workspace_value: Option<&String>,
+fn inherited_string<'a>(
+    value: Option<&'a toml::Value>,
+    workspace_value: Option<&'a str>,
     field: &str,
     path: &str,
-) -> Result<(Option<String>, bool), String> {
+) -> Result<(Option<&'a str>, bool), String> {
     match value {
         None => Ok((None, false)),
-        Some(toml::Value::String(value)) => Ok((Some(value.clone()), false)),
+        Some(toml::Value::String(value)) => Ok((Some(value.as_str()), false)),
         Some(toml::Value::Table(table))
             if table.get("workspace") == Some(&toml::Value::Boolean(true)) && table.len() == 1 =>
         {
-            Ok((workspace_value.cloned(), true))
+            Ok((workspace_value, true))
         }
         Some(_) => Err(format!(
             "{path}: package.{field} supports only a string or '{field}.workspace = true'."
@@ -956,13 +979,11 @@ fn parse_dependency(
     value: &toml::Value,
     declaration: &str,
 ) -> Result<Dependency, String> {
-    let (package, source) = match value {
+    let (package, source, version) = match value {
         toml::Value::String(version) => (
             name.into(),
-            DependencySource::Registry {
-                version: Some(version.clone()),
-                source: None,
-            },
+            DependencySource::Registry { source: None },
+            Some(version.clone()),
         ),
         toml::Value::Table(table) => {
             let package = match table.get("package") {
@@ -1007,10 +1028,6 @@ fn parse_dependency(
                 (false, Some(path), None) => DependencySource::Path { path: path.into() },
                 (false, None, Some(url)) => DependencySource::Git { url: url.into() },
                 (false, None, None) => DependencySource::Registry {
-                    version: table
-                        .get("version")
-                        .and_then(toml::Value::as_str)
-                        .map(str::to_owned),
                     source: table
                         .get("registry")
                         .and_then(toml::Value::as_str)
@@ -1022,7 +1039,11 @@ fn parse_dependency(
                     ));
                 }
             };
-            (package, source)
+            let version = table
+                .get("version")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned);
+            (package, source, version)
         }
         _ => {
             return Err(format!(
@@ -1036,10 +1057,22 @@ fn parse_dependency(
         source,
         declaration: declaration.into(),
         workspace_inherited: false,
+        version,
     })
 }
 
 impl Dependency {
+    pub(crate) fn version_requirement(&self) -> Option<Result<VersionReq, String>> {
+        self.version.as_deref().map(|version| {
+            VersionReq::parse(version).map_err(|_| {
+                format!(
+                    "Dependency {} has invalid semver requirement {version}.",
+                    self.name
+                )
+            })
+        })
+    }
+
     fn workspace_path(&self, root: &Path, member: &str) -> Option<String> {
         let DependencySource::Path { path } = &self.source else {
             return None;
