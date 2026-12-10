@@ -6,6 +6,7 @@ pub mod ir;
 pub mod reader;
 #[cfg(feature = "experimental")]
 pub mod registry;
+pub mod stats;
 
 #[cfg(feature = "experimental")]
 mod experimental;
