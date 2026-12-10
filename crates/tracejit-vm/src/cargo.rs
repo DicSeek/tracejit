@@ -62,7 +62,7 @@ struct LockPackage {
 #[derive(Debug, Clone)]
 pub(crate) struct Member {
     pub(crate) name: String,
-    path: String,
+    pub(crate) path: String,
     pub(crate) manifest: String,
     version: String,
     license: String,
@@ -932,15 +932,15 @@ fn inherited_string<'a>(
     match value {
         None => Ok((None, false)),
         Some(toml::Value::String(value)) => Ok((Some(value.as_str()), false)),
-        Some(toml::Value::Table(table))
-            if table.get("workspace") == Some(&toml::Value::Boolean(true)) && table.len() == 1 =>
-        {
-            Ok((workspace_value, true))
-        }
+        Some(toml::Value::Table(table)) if inherits_workspace(table) => Ok((workspace_value, true)),
         Some(_) => Err(format!(
             "{path}: package.{field} supports only a string or '{field}.workspace = true'."
         )),
     }
+}
+
+fn inherits_workspace(table: &toml::map::Map<String, toml::Value>) -> bool {
+    table.len() == 1 && table.get("workspace") == Some(&toml::Value::Boolean(true))
 }
 
 fn collect_dependencies(

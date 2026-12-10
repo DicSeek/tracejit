@@ -6,6 +6,7 @@ mod locked_flag;
 mod msrv_consistency;
 mod no_large_or_secret_files;
 mod path_dep_publishable;
+mod release_metadata_complete;
 mod workspace_inherit;
 
 use std::collections::BTreeSet;
@@ -63,6 +64,7 @@ pub fn check_ids() -> impl Iterator<Item = &'static str> {
             msrv_consistency::ID,
             dep_drift::ID,
             path_dep_publishable::ID,
+            release_metadata_complete::ID,
         ])
         .chain(CI_CHECKS.iter().map(|(id, _)| *id))
         .chain([
@@ -385,7 +387,7 @@ fn check_open_workspace(
 
     let root_display = root.display().to_string();
     let mut results = Vec::with_capacity(selected.len());
-    let msrv = run_cargo_checks(root, &root_display, &config, &selected, &mut results)?;
+    let msrv = run_cargo_checks(root, &root_display, fs, &config, &selected, &mut results)?;
     let scan_files = selected.contains(no_large_or_secret_files::ID);
     let lockfile = results
         .iter_mut()
@@ -842,6 +844,7 @@ fn select_checks(
 fn run_cargo_checks(
     root: &Path,
     root_display: &str,
+    fs: &mut ReadOnlyFs,
     config: &CheckConfig,
     selected: &BTreeSet<&str>,
     results: &mut Vec<CheckResult>,
@@ -853,12 +856,14 @@ fn run_cargo_checks(
     let check_inheritance = selected.contains(workspace_inherit::ID);
     let check_drift = selected.contains(dep_drift::ID);
     let check_publishable = selected.contains(path_dep_publishable::ID);
+    let check_metadata = selected.contains(release_metadata_complete::ID);
     let check_msrv = selected.contains(msrv_consistency::ID);
     let inspect_msrv = check_msrv && config.cargo.msrv_consistency;
     if check_msrv && !inspect_msrv {
         results.push(CheckResult::new(msrv_consistency::ID));
     }
-    let inspect_index = check_inheritance || check_drift || check_publishable || inspect_msrv;
+    let inspect_index =
+        check_inheritance || check_drift || check_publishable || check_metadata || inspect_msrv;
     if groups.peek().is_none() && !inspect_index {
         return Ok(None);
     }
@@ -869,6 +874,7 @@ fn run_cargo_checks(
     let mut inheritance = None;
     let mut drift = None;
     let mut publishable = None;
+    let mut metadata = None;
     let mut msrv = Ok(None);
     let mut inspect = |index: cargo::WorkspaceIndex<'_>| {
         if inspect_msrv {
@@ -879,6 +885,9 @@ fn run_cargo_checks(
         }
         if check_publishable {
             publishable = Some(path_dep_publishable::run(&index));
+        }
+        if check_metadata {
+            metadata = Some(release_metadata_complete::run(&index, fs));
         }
         if check_inheritance {
             inheritance = Some(workspace_inherit::run(index));
@@ -907,6 +916,9 @@ fn run_cargo_checks(
         results.push(result.map_err(|error| CheckError::Unavailable("Cargo workspace", error))?);
     }
     if let Some(result) = publishable {
+        results.push(result?);
+    }
+    if let Some(result) = metadata {
         results.push(result?);
     }
     for &(id, native_ids) in groups {
