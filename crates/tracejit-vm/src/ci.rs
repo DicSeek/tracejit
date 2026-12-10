@@ -7,6 +7,8 @@ use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::reader::ReadOnlyFs;
 
+const WORKFLOW_PREFIX: &str = ".github/workflows/";
+
 #[derive(Debug, Deserialize)]
 struct Params {
     required_workflows: Vec<String>,
@@ -60,18 +62,25 @@ fn run_inner(
     if params
         .required_workflows
         .iter()
-        .any(|name| name.is_empty() || !name.ends_with(".yml") && !name.ends_with(".yaml"))
+        .any(|name| !has_workflow_extension(name))
     {
         return Err("Every required workflow must be a non-empty .yml or .yaml file name.".into());
     }
     let mut fs = ReadOnlyFs::open(root).map_err(|error| error.to_string())?;
-    let paths = fs
+    let candidates = fs
         .glob(&[
-            ".github/workflows/*.yml".into(),
-            ".github/workflows/*.yaml".into(),
+            format!("{WORKFLOW_PREFIX}*.[yY][mM][lL]"),
+            format!("{WORKFLOW_PREFIX}*.[yY][aA][mM][lL]"),
         ])
         .map_err(|error| error.to_string())?;
-    if paths.is_empty() && !allow_no_workflows {
+    // The shared glob walker can match across path separators.
+    let mut filenames: Vec<_> = candidates
+        .iter()
+        .filter_map(|path| path.strip_prefix(WORKFLOW_PREFIX))
+        .filter(|filename| !filename.contains('/'))
+        .collect();
+    sort_workflow_names(&mut filenames);
+    if filenames.is_empty() && !allow_no_workflows {
         return Ok(deopt(
             &fs,
             "No GitHub Actions workflow exists under .github/workflows; this skill cannot classify other CI systems.",
@@ -79,8 +88,9 @@ fn run_inner(
         ));
     }
     let mut workflows = Vec::new();
-    for path in &paths {
-        let contents = fs.read(path).map_err(|error| error.to_string())?;
+    for filename in &filenames {
+        let path = format!("{WORKFLOW_PREFIX}{filename}");
+        let contents = fs.read(&path).map_err(|error| error.to_string())?;
         let documents = match YamlLoader::load_from_str(&contents) {
             Ok(documents) if documents.len() == 1 => documents,
             Ok(_) => {
@@ -131,12 +141,18 @@ fn run_inner(
                 "Inspect workflow job syntax with the host.",
             ));
         }
-        workflows.push((path.clone(), contents, triggers));
+        workflows.push((path, triggers));
     }
     let mut checks = Vec::new();
-    for required in &params.required_workflows {
-        let expected = format!(".github/workflows/{required}");
-        let found = paths.contains(&expected);
+    let mut required_workflows: Vec<_> = params
+        .required_workflows
+        .iter()
+        .map(String::as_str)
+        .collect();
+    sort_workflow_names(&mut required_workflows);
+    for required in required_workflows {
+        let expected = format!("{WORKFLOW_PREFIX}{required}");
+        let found = filenames.contains(&required);
         checks.push(check(
             &format!("workflow:{required}"),
             found,
@@ -148,7 +164,7 @@ fn run_inner(
             json!({"path": expected}),
         ));
     }
-    for (path, _, triggers) in &workflows {
+    for (path, triggers) in &workflows {
         for required in &params.required_triggers {
             let found = triggers.contains(required);
             checks.push(check(
@@ -211,7 +227,7 @@ fn run_inner(
         "workspace_root": root_display,
         "compliant": compliant,
         "workflow_count": workflows.len(),
-        "workflows": workflows.iter().map(|(path, _, triggers)| json!({"path": path, "triggers": triggers})).collect::<Vec<_>>(),
+        "workflows": workflows.iter().map(|(path, triggers)| json!({"path": path, "triggers": triggers})).collect::<Vec<_>>(),
         "checks": checks,
         "limitations": crate::ir::repo_ci_compliance().known_limitations,
     });
@@ -221,13 +237,23 @@ fn run_inner(
         fingerprint: fs.fingerprint(None, None),
         completed_steps: vec![CompletedStep {
             id: "ci_workflows".into(),
-            summary: json!({"workflow_count": workflows.len(), "workflows": workflows.iter().map(|(path, _, _)| path).collect::<Vec<_>>()}),
-            reads: paths.into_iter().collect(),
+            summary: json!({"workflow_count": workflows.len(), "workflows": workflows.iter().map(|(path, _)| path).collect::<Vec<_>>()}),
+            reads: workflows.into_iter().map(|(path, _)| path).collect(),
         }],
         remaining_goals: vec![],
         read_bytes: fs.bytes_read(),
     };
     Ok(CiOutcome::Report { report, checkpoint })
+}
+
+pub(crate) fn has_workflow_extension(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, extension)| {
+        extension.eq_ignore_ascii_case("yml") || extension.eq_ignore_ascii_case("yaml")
+    })
+}
+
+fn sort_workflow_names(names: &mut [&str]) {
+    names.sort_by_cached_key(|&name| (name.to_lowercase(), name));
 }
 
 fn trigger_names(value: &Yaml) -> Vec<String> {
@@ -277,5 +303,158 @@ fn deopt(fs: &ReadOnlyFs, diagnostic: &str, remaining: &str) -> CiOutcome {
             remaining_goals: vec![remaining.into()],
             read_bytes: fs.bytes_read(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    const WORKFLOW: &str = "on: [push]\njobs: {}\n";
+
+    fn workspace() -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(WORKFLOW_PREFIX);
+        fs::create_dir_all(&directory).unwrap();
+        (root, directory)
+    }
+
+    fn params(required_workflows: &[&str], required_triggers: &[&str]) -> Value {
+        json!({"required_workflows": required_workflows, "required_triggers": required_triggers})
+    }
+
+    fn report(outcome: CiOutcome) -> Value {
+        let CiOutcome::Report { report, .. } = outcome else {
+            panic!("expected CI report, got {outcome:?}");
+        };
+        report
+    }
+
+    #[test]
+    fn discovers_and_orders_only_direct_workflow_files() {
+        let (root, directory) = workspace();
+        let names = ["alpha.yaml", "bravo.yAmL", "Echo.Yaml", "Zulu.YML"];
+        for name in names.into_iter().rev() {
+            fs::write(directory.join(name), WORKFLOW).unwrap();
+        }
+        fs::create_dir(directory.join("nested")).unwrap();
+        fs::write(directory.join("nested/workflow.yaml"), WORKFLOW).unwrap();
+        for path in ["nested/invalid.YML", "archive.yml.bak"] {
+            fs::write(directory.join(path), "on: [").unwrap();
+        }
+
+        let params = params(&["Zulu.YML", "alpha.yaml"], &["push"]);
+        let outcome = run(root.path(), "root".into(), &params).unwrap();
+        let CiOutcome::Report { report, checkpoint } = outcome else {
+            panic!("expected CI report, got {outcome:?}");
+        };
+        let paths = names.map(|name| format!("{WORKFLOW_PREFIX}{name}"));
+        assert_eq!(checkpoint.completed_steps[0].reads, paths);
+        assert_eq!(checkpoint.read_bytes, (names.len() * WORKFLOW.len()) as u64);
+        assert_eq!(report["workflow_count"], 4);
+        assert_eq!(report["compliant"], true);
+        assert_eq!(
+            report["workflows"],
+            json!(paths.map(|path| json!({"path": path, "triggers": ["push"]})))
+        );
+        let check_ids: Vec<_> = report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|check| check["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            check_ids,
+            [
+                "workflow:alpha.yaml",
+                "workflow:Zulu.YML",
+                "trigger:.github/workflows/alpha.yaml:push",
+                "trigger:.github/workflows/bravo.yAmL:push",
+                "trigger:.github/workflows/Echo.Yaml:push",
+                "trigger:.github/workflows/Zulu.YML:push",
+            ]
+        );
+    }
+
+    #[test]
+    fn sort_uses_original_filename_for_case_collisions() {
+        let mut names = ["Zulu.YML", "build.YML", "Build.yml", "alpha.yaml"];
+        sort_workflow_names(&mut names);
+        assert_eq!(names, ["alpha.yaml", "Build.yml", "build.YML", "Zulu.YML"]);
+    }
+
+    #[test]
+    fn required_workflow_names_preserve_case() {
+        let (root, directory) = workspace();
+        fs::write(directory.join("Build.YML"), WORKFLOW).unwrap();
+        let params = params(&["build.yml", "Build.YML"], &[]);
+        let report = report(run_for_check(root.path(), "root".into(), &params).unwrap());
+        assert_eq!(report["checks"][0]["id"], "workflow:Build.YML");
+        assert_eq!(report["checks"][0]["status"], "pass");
+        assert_eq!(report["checks"][1]["id"], "workflow:build.yml");
+        assert_eq!(report["checks"][1]["status"], "fail");
+    }
+
+    #[test]
+    fn rejects_required_workflows_with_invalid_suffixes() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["", "build.yml.bak", "build.yaml/"] {
+            let error = run(root.path(), "root".into(), &params(&[name], &[])).unwrap_err();
+            assert!(error.starts_with("Every required workflow"), "{error}");
+        }
+    }
+
+    #[test]
+    fn no_workflows_deopts_only_outside_check() {
+        let root = tempfile::tempdir().unwrap();
+        let params = params(&[], &[]);
+        assert!(matches!(
+            run(root.path(), "root".into(), &params).unwrap(),
+            CiOutcome::Deopt { reason, .. } if reason.diagnostic.starts_with("No GitHub Actions workflow")
+        ));
+        let report = report(run_for_check(root.path(), "root".into(), &params).unwrap());
+        assert_eq!(report["workflow_count"], 0);
+    }
+
+    #[test]
+    fn malformed_direct_workflow_deopts() {
+        let (root, directory) = workspace();
+        fs::write(directory.join("bad.YML"), "on: [").unwrap();
+        assert!(matches!(
+            run_for_check(root.path(), "root".into(), &params(&[], &[])).unwrap(),
+            CiOutcome::Deopt { reason, .. } if reason.diagnostic.contains("bad.YML is not valid YAML")
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_utf8_and_oversized_direct_workflows() {
+        let (root, directory) = workspace();
+        let path = directory.join("bad.Yaml");
+        let params = params(&[], &[]);
+        fs::write(&path, b"\xff").unwrap();
+        let error = run_for_check(root.path(), "root".into(), &params).unwrap_err();
+        assert!(error.contains("valid UTF-8"), "{error}");
+
+        fs::File::create(path)
+            .unwrap()
+            .set_len(4 * 1024 * 1024 + 1)
+            .unwrap();
+        let error = run_for_check(root.path(), "root".into(), &params).unwrap_err();
+        assert!(error.contains("4194304-byte read limit"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_direct_workflow() {
+        let (root, directory) = workspace();
+        let target = root.path().join("target.txt");
+        fs::write(&target, WORKFLOW).unwrap();
+        std::os::unix::fs::symlink(target, directory.join("link.YML")).unwrap();
+        let error = run_for_check(root.path(), "root".into(), &params(&[], &[])).unwrap_err();
+        assert!(
+            error.contains("symbolic link: .github/workflows/link.YML"),
+            "{error}"
+        );
     }
 }
