@@ -1,11 +1,14 @@
+mod workflow_index;
+
 use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracejit_core::{Checkpoint, CompletedStep, DeoptReason, GuardCategory};
-use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::reader::ReadOnlyFs;
+use workflow_index::{LoadError, sort_workflow_names};
+pub(crate) use workflow_index::{Workflow, WorkflowIndex, has_workflow_extension};
 
 const WORKFLOW_PREFIX: &str = ".github/workflows/";
 
@@ -40,15 +43,22 @@ pub enum CiOutcome {
 }
 
 pub fn run(root: &Path, root_display: String, params: &Value) -> Result<CiOutcome, String> {
-    run_inner(root, root_display, params, NoWorkflows::Deopt)
+    run_inner(root, root_display, params, Mode::Experimental, |_| {})
 }
 
 pub(crate) fn run_for_check(
     root: &Path,
     root_display: String,
     params: &Value,
+    inspect_workflows: impl FnOnce(&WorkflowIndex),
 ) -> Result<CiOutcome, String> {
-    run_inner(root, root_display, params, NoWorkflows::CheckRules)
+    run_inner(
+        root,
+        root_display,
+        params,
+        Mode::Standard,
+        inspect_workflows,
+    )
 }
 
 /// Run CI for Gate, reporting workflow absence without evaluating literal rules.
@@ -57,21 +67,22 @@ pub fn run_for_gate(
     root_display: String,
     params: &Value,
 ) -> Result<CiOutcome, String> {
-    run_inner(root, root_display, params, NoWorkflows::Report)
+    run_inner(root, root_display, params, Mode::Gate, |_| {})
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum NoWorkflows {
-    Deopt,
-    CheckRules,
-    Report,
+enum Mode {
+    Experimental,
+    Standard,
+    Gate,
 }
 
 fn run_inner(
     root: &Path,
     root_display: String,
     params: &Value,
-    no_workflows: NoWorkflows,
+    mode: Mode,
+    inspect_workflows: impl FnOnce(&WorkflowIndex),
 ) -> Result<CiOutcome, String> {
     let params: Params = serde_json::from_value(params.clone())
         .map_err(|error| format!("CI parameters do not match their schema: {error}"))?;
@@ -83,81 +94,21 @@ fn run_inner(
         return Err("Every required workflow must be a non-empty .yml or .yaml file name.".into());
     }
     let mut fs = ReadOnlyFs::open(root).map_err(|error| error.to_string())?;
-    let candidates = fs
-        .glob(&[
-            format!("{WORKFLOW_PREFIX}*.[yY][mM][lL]"),
-            format!("{WORKFLOW_PREFIX}*.[yY][aA][mM][lL]"),
-        ])
-        .map_err(|error| error.to_string())?;
-    // The shared glob walker can match across path separators.
-    let mut filenames: Vec<_> = candidates
-        .iter()
-        .filter_map(|path| path.strip_prefix(WORKFLOW_PREFIX))
-        .filter(|filename| !filename.contains('/'))
-        .collect();
-    sort_workflow_names(&mut filenames);
-    if filenames.is_empty() && no_workflows == NoWorkflows::Deopt {
+    let index = match WorkflowIndex::load(&mut fs) {
+        Ok(index) => index,
+        Err(LoadError::Read(error)) => return Err(error.to_string()),
+        Err(LoadError::Invalid {
+            diagnostic,
+            remaining,
+        }) => return Ok(deopt(&fs, &diagnostic, remaining)),
+    };
+    let workflows = &index.workflows;
+    if workflows.is_empty() && mode == Mode::Experimental {
         return Ok(deopt(
             &fs,
             "No GitHub Actions workflow exists under .github/workflows; this skill cannot classify other CI systems.",
             "Discover and inspect the repository's CI system with the host.",
         ));
-    }
-    let mut workflows = Vec::new();
-    for filename in &filenames {
-        let path = format!("{WORKFLOW_PREFIX}{filename}");
-        let contents = fs.read(&path).map_err(|error| error.to_string())?;
-        let documents = match YamlLoader::load_from_str(&contents) {
-            Ok(documents) if documents.len() == 1 => documents,
-            Ok(_) => {
-                return Ok(deopt(
-                    &fs,
-                    &format!("{path} must contain exactly one YAML document."),
-                    "Inspect the workflow YAML structure with the host.",
-                ));
-            }
-            Err(error) => {
-                return Ok(deopt(
-                    &fs,
-                    &format!("{path} is not valid YAML: {error}"),
-                    "Diagnose the invalid workflow YAML with the host.",
-                ));
-            }
-        };
-        let Yaml::Hash(mapping) = &documents[0] else {
-            return Ok(deopt(
-                &fs,
-                &format!("{path} must have a YAML mapping at the document root."),
-                "Inspect the workflow root mapping with the host.",
-            ));
-        };
-        let triggers = mapping.iter().find_map(|(key, value)| {
-            let is_on = match key {
-                Yaml::String(key) => key == "on",
-                Yaml::Boolean(value) => *value,
-                _ => false,
-            };
-            is_on.then(|| trigger_names(value))
-        });
-        let Some(triggers) = triggers else {
-            return Ok(deopt(
-                &fs,
-                &format!("{path} has no supported top-level 'on' trigger declaration."),
-                "Inspect workflow trigger syntax with the host.",
-            ));
-        };
-        let jobs = mapping
-            .iter()
-            .find(|(key, _)| matches!(key, Yaml::String(key) if key == "jobs"))
-            .map(|(_, value)| value);
-        if !matches!(jobs, Some(Yaml::Hash(_))) {
-            return Ok(deopt(
-                &fs,
-                &format!("{path} has no top-level jobs mapping."),
-                "Inspect workflow job syntax with the host.",
-            ));
-        }
-        workflows.push((path, triggers));
     }
     let mut checks = Vec::new();
     let mut required_workflows: Vec<_> = params
@@ -168,7 +119,9 @@ fn run_inner(
     sort_workflow_names(&mut required_workflows);
     for required in required_workflows {
         let expected = format!("{WORKFLOW_PREFIX}{required}");
-        let found = filenames.contains(&required);
+        let found = workflows
+            .iter()
+            .any(|workflow| workflow.filename == required);
         checks.push(check(
             &format!("workflow:{required}"),
             found,
@@ -180,7 +133,12 @@ fn run_inner(
             json!({"path": expected}),
         ));
     }
-    for (path, triggers) in &workflows {
+    let scope = if mode == Mode::Standard {
+        params.required_workflows.as_slice()
+    } else {
+        &[]
+    };
+    for Workflow { path, triggers, .. } in index.scoped(scope) {
         for required in &params.required_triggers {
             let found = triggers.contains(required);
             checks.push(check(
@@ -197,7 +155,7 @@ fn run_inner(
             ));
         }
     }
-    let rules = if filenames.is_empty() && no_workflows == NoWorkflows::Report {
+    let rules = if workflows.is_empty() && mode == Mode::Gate {
         &[]
     } else {
         params.rules.as_slice()
@@ -253,7 +211,7 @@ fn run_inner(
         "workspace_root": root_display,
         "compliant": compliant,
         "workflow_count": workflows.len(),
-        "workflows": workflows.iter().map(|(path, triggers)| json!({"path": path, "triggers": triggers})).collect::<Vec<_>>(),
+        "workflows": workflows.iter().map(|workflow| json!({"path": workflow.path, "triggers": workflow.triggers})).collect::<Vec<_>>(),
         "checks": checks,
         "limitations": crate::ir::repo_ci_compliance().known_limitations,
     });
@@ -263,44 +221,17 @@ fn run_inner(
         fingerprint: fs.fingerprint(None, None),
         completed_steps: vec![CompletedStep {
             id: "ci_workflows".into(),
-            summary: json!({"workflow_count": workflows.len(), "workflows": workflows.iter().map(|(path, _)| path).collect::<Vec<_>>()}),
-            reads: workflows.into_iter().map(|(path, _)| path).collect(),
+            summary: json!({"workflow_count": workflows.len(), "workflows": workflows.iter().map(|workflow| &workflow.path).collect::<Vec<_>>()}),
+            reads: workflows
+                .iter()
+                .map(|workflow| workflow.path.clone())
+                .collect(),
         }],
         remaining_goals: vec![],
         read_bytes: fs.bytes_read(),
     };
+    inspect_workflows(&index);
     Ok(CiOutcome::Report { report, checkpoint })
-}
-
-pub(crate) fn has_workflow_extension(name: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(_, extension)| {
-        extension.eq_ignore_ascii_case("yml") || extension.eq_ignore_ascii_case("yaml")
-    })
-}
-
-fn sort_workflow_names(names: &mut [&str]) {
-    names.sort_by_cached_key(|&name| (name.to_lowercase(), name));
-}
-
-fn trigger_names(value: &Yaml) -> Vec<String> {
-    match value {
-        Yaml::String(trigger) => vec![trigger.clone()],
-        Yaml::Array(triggers) => triggers
-            .iter()
-            .filter_map(|trigger| match trigger {
-                Yaml::String(trigger) => Some(trigger.clone()),
-                _ => None,
-            })
-            .collect(),
-        Yaml::Hash(triggers) => triggers
-            .keys()
-            .filter_map(|trigger| match trigger {
-                Yaml::String(trigger) => Some(trigger.clone()),
-                _ => None,
-            })
-            .collect(),
-        _ => vec![],
-    }
 }
 
 fn check(id: &str, passed: bool, diagnostics: Vec<String>, evidence: Value) -> Value {
@@ -348,6 +279,14 @@ mod tests {
 
     fn params(required_workflows: &[&str], required_triggers: &[&str]) -> Value {
         json!({"required_workflows": required_workflows, "required_triggers": required_triggers})
+    }
+
+    fn run_for_check(
+        root: &Path,
+        root_display: String,
+        params: &Value,
+    ) -> Result<CiOutcome, String> {
+        super::run_for_check(root, root_display, params, |_| {})
     }
 
     fn report(outcome: CiOutcome) -> Value {
@@ -408,6 +347,55 @@ mod tests {
         let mut names = ["Zulu.YML", "build.YML", "Build.yml", "alpha.yaml"];
         sort_workflow_names(&mut names);
         assert_eq!(names, ["alpha.yaml", "Build.yml", "build.YML", "Zulu.YML"]);
+    }
+
+    #[test]
+    fn index_keeps_step_locations_and_supported_toolchain_inputs() {
+        let (root, directory) = workspace();
+        let contents = "on: push
+jobs:
+  rust:
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with: {toolchain: '1.95'}
+      - run: cargo build --locked
+";
+        fs::write(directory.join("ci.yml"), contents).unwrap();
+        let outcome =
+            super::run_for_check(root.path(), "root".into(), &params(&[], &[]), |index| {
+                let [workflow] = index.workflows.as_slice() else {
+                    panic!("expected one workflow")
+                };
+                assert_eq!(workflow.filename, "ci.yml");
+                let [job] = workflow.jobs.as_slice() else {
+                    panic!("expected one job")
+                };
+                assert_eq!(job.id, "rust");
+                let [checkout, dtolnay, rust_lang, command] = job.steps.as_slice() else {
+                    panic!("expected four steps");
+                };
+                assert!(checkout.toolchain_setup.is_none());
+                let dtolnay = dtolnay.toolchain_setup.as_ref().unwrap();
+                assert_eq!(dtolnay.uses, "dtolnay/rust-toolchain@1.95.0");
+                assert!(dtolnay.toolchain.is_none());
+                assert!(
+                    matches!(&rust_lang.toolchain_setup.as_ref().unwrap().toolchain,
+                Some(yaml_rust2::Yaml::String(version)) if version == "1.95")
+                );
+                assert_eq!(command.number, 4);
+                assert_eq!(command.run.as_deref(), Some("cargo build --locked"));
+            })
+            .unwrap();
+        let CiOutcome::Report { report, checkpoint } = outcome else {
+            panic!("expected CI report")
+        };
+        assert_eq!(checkpoint.read_bytes, contents.len() as u64);
+        assert_eq!(
+            report["workflows"],
+            json!([{"path": ".github/workflows/ci.yml", "triggers": ["push"]}])
+        );
     }
 
     #[test]

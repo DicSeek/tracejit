@@ -1,6 +1,7 @@
 //! Read-only repository checks shared by the CLI and MCP.
 
 mod license_text_present;
+mod locked_flag;
 mod workspace_inherit;
 
 use std::collections::BTreeSet;
@@ -55,7 +56,7 @@ pub fn check_ids() -> impl Iterator<Item = &'static str> {
         .map(|(id, _)| *id)
         .chain([license_text_present::ID, workspace_inherit::ID])
         .chain(CI_CHECKS.iter().map(|(id, _)| *id))
-        .chain(std::iter::once(CLEAN_WORKTREE))
+        .chain([locked_flag::ID, CLEAN_WORKTREE])
 }
 
 /// Map a native Gate check to its static group without retaining dynamic suffixes.
@@ -849,18 +850,21 @@ fn run_ci_checks(
     selected: &BTreeSet<&str>,
     results: &mut Vec<CheckResult>,
 ) -> Result<(), CheckError> {
-    let mut groups = CI_CHECKS.iter().filter(|(id, _)| selected.contains(id));
-    let Some(first) = groups.next() else {
+    let mut groups = CI_CHECKS
+        .iter()
+        .filter(|(id, _)| selected.contains(id))
+        .peekable();
+    let check_locked = selected.contains(locked_flag::ID);
+    if groups.peek().is_none() && !check_locked {
         return Ok(());
-    };
-    let discovered;
-    let required_workflows = match config.required_workflows.as_deref() {
-        Some(workflows) => workflows,
-        None => {
-            discovered = discover_workflows(root, fs)?;
-            &discovered
+    }
+    if config.required_workflows.is_none() {
+        match fs.ensure_directory(WORKFLOW_DIR) {
+            Ok(()) | Err(ReadError::NotFound(_)) => {}
+            Err(error) => return Err(ci_unavailable(error)),
         }
-    };
+    }
+    let required_workflows = config.required_workflows.as_deref().unwrap_or_default();
     let defaults = default_triggers();
     let required_triggers = config.required_triggers.as_deref().unwrap_or(&defaults);
     let params = json!({
@@ -868,8 +872,15 @@ fn run_ci_checks(
         "required_triggers": required_triggers,
         "rules": config.rules,
     });
-    let outcome = ci::run_for_check(root, root_display.into(), &params)
-        .map_err(|error| CheckError::Unavailable("GitHub Actions", error))?;
+    let outcome = ci::run_for_check(root, root_display.into(), &params, |index| {
+        if check_locked {
+            results.push(locked_flag::run(
+                index.scoped(required_workflows),
+                config.require_locked_flag,
+            ));
+        }
+    })
+    .map_err(ci_unavailable)?;
     let report = match outcome {
         ci::CiOutcome::Report { report, .. } => native_report("GitHub Actions", report)?,
         ci::CiOutcome::Deopt { reason, .. } => {
@@ -882,7 +893,7 @@ fn run_ci_checks(
             "native report omitted workflow_count".into(),
         )
     })?;
-    for &(id, prefix) in std::iter::once(first).chain(groups) {
+    for &(id, prefix) in groups {
         let checks = report
             .checks
             .iter()
@@ -1409,8 +1420,8 @@ not_contains = ["private forbidden literal"]
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path();
         let report = ci_report(root);
-        assert_eq!(report.checks_run, 2);
-        assert_eq!(report.checks_passed, 0);
+        assert_eq!(report.checks_run, 3);
+        assert_eq!(report.checks_passed, 1);
 
         write_fixture(
             root,
@@ -1418,10 +1429,10 @@ not_contains = ["private forbidden literal"]
             "[ci]\nrequired_workflows = []\nrequired_triggers = []\nrules = []",
         );
         let report = ci_report(root);
-        assert_eq!(report.checks_run, 2);
-        assert_eq!(report.checks_passed, 1);
-        assert_eq!(report.results[1].id, REQUIRED_WORKFLOWS);
-        assert!(!report.results[1].passed);
+        assert_eq!(report.checks_run, 3);
+        assert_eq!(report.checks_passed, 2);
+        assert_eq!(report.results[2].id, REQUIRED_WORKFLOWS);
+        assert!(!report.results[2].passed);
         assert!(literal_report(root).passed());
     }
 
@@ -1445,9 +1456,9 @@ not_contains = ["private forbidden literal"]
             Some(root.canonicalize().unwrap().join(CONFIG_FILE))
         );
         let report = ci_report(root);
-        assert!(!report.results[0].passed);
-        assert_eq!(report.results[0].diagnostics.len(), 2);
-        assert!(report.results[1].passed);
+        assert!(!report.results[1].passed);
+        assert_eq!(report.results[1].diagnostics.len(), 2);
+        assert!(report.results[2].passed);
 
         write_fixture(
             root,
@@ -1455,9 +1466,9 @@ not_contains = ["private forbidden literal"]
             "[ci]\nrequired_workflows = ['zoo.YML']\nrequired_triggers = []",
         );
         let report = ci_report(root);
-        assert!(report.results[0].passed);
+        assert!(report.results[1].passed);
         assert_eq!(
-            report.results[1].diagnostics,
+            report.results[2].diagnostics,
             ["Required workflow .github/workflows/zoo.YML is missing."]
         );
 
@@ -1494,8 +1505,8 @@ not_contains = ["private forbidden literal"]
         let toml_report = ci_report(toml.path());
         assert_eq!(legacy_report.migration_notice, Some(MIGRATION_NOTICE));
         assert_eq!(toml_report.migration_notice, None);
-        assert_eq!(legacy_report.checks_run, 3);
-        assert_eq!(legacy_report.checks_passed, 2);
+        assert_eq!(legacy_report.checks_run, 4);
+        assert_eq!(legacy_report.checks_passed, 3);
         assert_eq!(json!(legacy_report.results), json!(toml_report.results));
         let (_, mut reader) = open_workspace(legacy.path()).unwrap();
         let config = load_workspace_config(&mut reader).unwrap().config;

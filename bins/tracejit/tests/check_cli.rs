@@ -55,7 +55,9 @@ fn check_uses_strict_config_and_distinguishes_failures_from_errors() {
     let config = root.join(".tracejit.toml");
     let workflow = root.join(".github/workflows/verify.yaml");
     fs::create_dir_all(workflow.parent().unwrap()).unwrap();
-    fs::write(&workflow, "on: [push]\njobs: {}\n").unwrap();
+    let workflow_text =
+        "on: [push]\njobs:\n  build:\n    steps:\n      - run: cargo test --locked\n";
+    fs::write(&workflow, workflow_text).unwrap();
     fs::write(
         &config,
         "preset = 'ci'\n[ci]\nrequired_workflows = ['verify.yaml']\nrequired_triggers = ['push']\n",
@@ -63,15 +65,29 @@ fn check_uses_strict_config_and_distinguishes_failures_from_errors() {
     .unwrap();
     let (output, report) = check_json(&root.join("."), &stats);
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(report["checks_run"], 2);
-    assert_eq!(report["checks_passed"], 2);
+    assert_eq!(report["checks_run"], 3);
+    assert_eq!(report["checks_passed"], 3);
 
-    fs::write(&workflow, "on: [pull_request]\njobs: {}\n").unwrap();
+    fs::write(
+        &workflow,
+        workflow_text
+            .replace("push", "pull_request")
+            .replace("--locked", "private_argument"),
+    )
+    .unwrap();
     let (output, report) = check_json(root, &stats);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(report["checks_passed"], 1);
-    assert_eq!(report["results"][0]["id"], "ci.required_triggers");
+    assert_eq!(report["results"][0]["id"], "ci.locked_flag");
     assert_eq!(report["results"][0]["passed"], false);
+    assert_eq!(report["results"][1]["id"], "ci.required_triggers");
+    assert_eq!(report["results"][1]["passed"], false);
+    assert!(
+        !output
+            .stdout
+            .windows(b"private_argument".len())
+            .any(|bytes| bytes == b"private_argument")
+    );
 
     fs::write(
         &config,
@@ -89,7 +105,10 @@ fn check_uses_strict_config_and_distinguishes_failures_from_errors() {
         .collect();
     let expected = [
         (RunStatus::Passed, &[][..]),
-        (RunStatus::Failed, &["ci.required_triggers"][..]),
+        (
+            RunStatus::Failed,
+            &["ci.locked_flag", "ci.required_triggers"][..],
+        ),
         (RunStatus::Error, &[][..]),
     ];
     assert_eq!(records.len(), expected.len());
@@ -101,7 +120,12 @@ fn check_uses_strict_config_and_distinguishes_failures_from_errors() {
         assert_eq!(record.failed_check_ids, failed_ids);
         assert_eq!(record.reason_code, None);
     }
-    for private in ["verify.yaml", "pull_request", "unknown field"] {
+    for private in [
+        "verify.yaml",
+        "pull_request",
+        "unknown field",
+        "private_argument",
+    ] {
         assert!(!text.contains(private), "{text}");
     }
 }
