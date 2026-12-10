@@ -11,23 +11,7 @@ use tracejit_vm::check::{Preset, check_ids, check_workspace};
 #[cfg(feature = "experimental")]
 mod experimental;
 mod gate_compat;
-
-const CONFIG_TEMPLATE: &str = r#"preset = "rust-personal"
-
-[license]
-spdx = "GPL-3.0-only"
-
-[cargo]
-require_lockfile = true
-
-[ci]
-# An empty list discovers workflows under .github/workflows.
-required_workflows = []
-required_triggers = ["push", "pull_request"]
-
-[checks]
-disable = []
-"#;
+mod init;
 
 #[derive(Parser)]
 #[command(
@@ -70,8 +54,8 @@ enum Command {
     },
     /// List available check IDs.
     List,
-    /// Print a starter .tracejit.toml configuration.
-    Init,
+    /// Create .tracejit.toml or print an MCP configuration snippet.
+    Init(init::Init),
     /// Serve MCP tools over stdio.
     Serve,
     /// Print a Git pre-push hook that runs tracejit check.
@@ -101,7 +85,7 @@ fn main() -> Result<ExitCode> {
                 println!("{id}");
             }
         }
-        Command::Init => print!("{CONFIG_TEMPLATE}"),
+        Command::Init(options) => init::run(options)?,
         Command::Serve => {
             #[cfg(not(feature = "experimental"))]
             tracejit_mcp::serve_check_stdio(&mut io::stdin().lock(), &mut io::stdout().lock())

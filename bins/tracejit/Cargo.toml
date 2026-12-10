@@ -35,12 +35,11 @@ anyhow.workspace = true
 clap.workspace = true
 serde = { workspace = true, optional = true }
 serde_json.workspace = true
+tempfile.workspace = true
+toml.workspace = true
 tracejit-core = { path = "../../crates/tracejit-core", optional = true }
 tracejit-compiler = { path = "../../crates/tracejit-compiler", optional = true }
 tracejit-ingest = { path = "../../crates/tracejit-ingest", optional = true }
 tracejit-mcp = { path = "../../crates/tracejit-mcp" }
 tracejit-vm = { path = "../../crates/tracejit-vm" }
-
-[dev-dependencies]
-tempfile.workspace = true
 
