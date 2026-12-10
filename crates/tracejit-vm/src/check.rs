@@ -163,6 +163,9 @@ pub struct CiConfig {
     pub required_workflows: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_triggers: Option<Vec<String>>,
+    /// Limit Gate trigger checks to the effective required workflows when the list is nonempty.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gate_scope_required_workflows: bool,
     pub require_locked_flag: bool,
     pub rules: Vec<CiRule>,
 }
@@ -172,6 +175,7 @@ impl Default for CiConfig {
         Self {
             required_workflows: None,
             required_triggers: None,
+            gate_scope_required_workflows: false,
             require_locked_flag: true,
             rules: Vec::new(),
         }
@@ -203,6 +207,7 @@ pub struct GateCiOptions {
 pub struct ResolvedCiConfig {
     pub required_workflows: Vec<String>,
     pub required_triggers: Vec<String>,
+    pub scope_required_workflows: bool,
     pub rules: Vec<CiRule>,
     pub config_source: Option<PathBuf>,
     /// Gate release checks file presence, workflow selection or discovery, and rules for CI intent.
@@ -509,6 +514,7 @@ pub fn resolve_gate_ci(
     Ok(ResolvedCiConfig {
         required_workflows,
         required_triggers,
+        scope_required_workflows: ci.gate_scope_required_workflows,
         rules,
         config_source,
         has_ci_intent,
@@ -1720,6 +1726,7 @@ not_contains = ["private forbidden literal"]
             "null",
             r#"{"unexpected": true}"#,
             r#"{"require_locked_flag": false}"#,
+            r#"{"gate_scope_required_workflows": true}"#,
             r#"{"required_workflows": "ci.yml"}"#,
             r#"{"required_triggers": [1]}"#,
             r#"{"required_triggers": null}"#,

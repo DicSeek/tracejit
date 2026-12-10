@@ -1,2 +1,3 @@
 [ci]
 required_workflows = ["ci.yml"]
+gate_scope_required_workflows = true

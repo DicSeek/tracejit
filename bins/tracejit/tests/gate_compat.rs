@@ -565,6 +565,118 @@ fn ci_discovers_direct_workflows_and_uses_legacy_trigger_defaults() {
 }
 
 #[test]
+fn ci_scopes_triggers_only_when_toml_opts_in() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    workspace(root);
+    write(
+        root,
+        ".github/workflows/ci.yml",
+        "on: [push, pull_request]\njobs: {}\n",
+    );
+    write(
+        root,
+        ".github/workflows/fuzz.yml",
+        "on:\n  schedule:\n    - cron: '17 19 * * 0'\njobs: {}\n",
+    );
+    let fuzz_failures = [
+        "trigger:.github/workflows/fuzz.yml:push",
+        "trigger:.github/workflows/fuzz.yml:pull_request",
+    ];
+    let body = gate(root, &["ci"], 0, "ci");
+    assert_eq!(
+        body["ci"]["passed_checks"],
+        json!(["workflow:ci.yml", "workflow:fuzz.yml"])
+    );
+    let body = gate(root, &["ci", "--workflow", "ci.yml"], 2, "ci");
+    assert_eq!(failed_ids(&body["ci"]), fuzz_failures);
+
+    let legacy = r#"{"required_workflows":["ci.yml"],"required_triggers":["push","pull_request"]}"#;
+    write(root, ".tracejit-ci.json", legacy);
+    let body = gate(root, &["ci"], 2, "ci");
+    assert_eq!(failed_ids(&body["ci"]), fuzz_failures);
+
+    let state = tempfile::tempdir().unwrap();
+    let output = cli(&state.path().join("runs.jsonl"))
+        .current_dir(root)
+        .args(["init", "--migrate"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    fs::remove_file(root.join(".tracejit-ci.json")).unwrap();
+    let body = gate(root, &["ci"], 2, "ci");
+    assert_eq!(failed_ids(&body["ci"]), fuzz_failures);
+
+    let config = "[ci]\nrequired_workflows = ['ci.yml']\n";
+    let opt_in = "gate_scope_required_workflows = true\n";
+    for unscoped in [
+        config.to_owned(),
+        format!("{config}gate_scope_required_workflows = false\n"),
+        format!("[ci]\nrequired_workflows = []\n{opt_in}"),
+    ] {
+        write(root, ".tracejit.toml", unscoped);
+        let body = gate(root, &["ci"], 2, "ci");
+        assert_eq!(failed_ids(&body["ci"]), fuzz_failures);
+    }
+
+    write(root, ".tracejit.toml", format!("{config}{opt_in}"));
+    let body = gate(
+        root,
+        &[
+            "--raw",
+            "ci",
+            "--contains",
+            ".github/workflows/fuzz.yml::schedule",
+        ],
+        0,
+        "ci",
+    );
+    let summary = &body["ci"];
+    assert_eq!(summary["workflow_count"], 2);
+    assert_eq!(
+        summary["workflows"],
+        json!([
+            {"path": ".github/workflows/ci.yml", "triggers": ["push", "pull_request"]},
+            {"path": ".github/workflows/fuzz.yml", "triggers": ["schedule"]},
+        ])
+    );
+    assert_eq!(body["raw"]["workflows"], summary["workflows"]);
+    assert_eq!(
+        summary["passed_checks"],
+        json!([
+            "workflow:ci.yml",
+            "trigger:.github/workflows/ci.yml:push",
+            "trigger:.github/workflows/ci.yml:pull_request",
+            "rule:rule_1",
+        ])
+    );
+    let body = gate(
+        root,
+        &["release", "--any-license", "--allow-dirty"],
+        0,
+        "release",
+    );
+    assert_eq!(body["ci"]["compliant"], true);
+
+    let body = gate(root, &["ci", "--workflow", "fuzz.yml"], 2, "ci");
+    assert_eq!(failed_ids(&body["ci"]), fuzz_failures);
+    assert_eq!(body["ci"]["passed_checks"], json!(["workflow:fuzz.yml"]));
+
+    write(root, "params.json", legacy);
+    for args in [
+        &["ci", "--ignore-config", "--workflow", "ci.yml"][..],
+        &["ci", "--params-file", "params.json"][..],
+    ] {
+        let body = gate(root, args, 2, "ci");
+        assert_eq!(failed_ids(&body["ci"]), fuzz_failures);
+    }
+
+    write(root, ".github/workflows/fuzz.yml", "on: [");
+    let body = gate(root, &["ci"], 3, "ci");
+    assert_eq!(body["ci"]["reason"]["guard_id"], "ci.github_actions");
+}
+
+#[test]
 fn ci_config_precedence_and_literal_rule_order() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("workspace");

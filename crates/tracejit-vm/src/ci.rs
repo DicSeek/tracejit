@@ -69,14 +69,31 @@ pub fn run_for_gate(
     root_display: String,
     params: &Value,
 ) -> Result<CiOutcome, String> {
-    run_inner(root, root_display, params, Mode::Gate, |_| {})
+    run_for_gate_with_scope(root, root_display, params, false)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Run Gate with trigger checks scoped to a nonempty required workflow list when enabled.
+pub fn run_for_gate_with_scope(
+    root: &Path,
+    root_display: String,
+    params: &Value,
+    scope_required_workflows: bool,
+) -> Result<CiOutcome, String> {
+    run_inner(
+        root,
+        root_display,
+        params,
+        Mode::Gate {
+            scope_required_workflows,
+        },
+        |_| {},
+    )
+}
+
 enum Mode {
     Experimental,
     Standard,
-    Gate,
+    Gate { scope_required_workflows: bool },
 }
 
 fn run_inner(
@@ -105,7 +122,7 @@ fn run_inner(
         }) => return Ok(deopt(&fs, &diagnostic, remaining)),
     };
     let workflows = &index.workflows;
-    if workflows.is_empty() && mode == Mode::Experimental {
+    if workflows.is_empty() && matches!(mode, Mode::Experimental) {
         return Ok(deopt(
             &fs,
             "No GitHub Actions workflow exists under .github/workflows; this skill cannot classify other CI systems.",
@@ -135,10 +152,12 @@ fn run_inner(
             json!({"path": expected}),
         ));
     }
-    let scope = if mode == Mode::Standard {
-        params.required_workflows.as_slice()
-    } else {
-        &[]
+    let scope = match mode {
+        Mode::Standard
+        | Mode::Gate {
+            scope_required_workflows: true,
+        } => params.required_workflows.as_slice(),
+        _ => &[],
     };
     for Workflow { path, triggers, .. } in index.scoped(scope) {
         for required in &params.required_triggers {
@@ -157,7 +176,7 @@ fn run_inner(
             ));
         }
     }
-    let rules = if workflows.is_empty() && mode == Mode::Gate {
+    let rules = if workflows.is_empty() && matches!(mode, Mode::Gate { .. }) {
         &[]
     } else {
         params.rules.as_slice()
