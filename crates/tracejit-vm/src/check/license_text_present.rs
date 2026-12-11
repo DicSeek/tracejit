@@ -7,14 +7,15 @@ const LICENSE_PATH: &str = "LICENSE";
 const GPL_V3_DIGEST: &str = "972a178adadacfbdddec346b16d45fd4ed9937ec5e4a5bb46d8685ba4e73a0b1";
 
 pub(super) fn run(fs: &mut ReadOnlyFs, spdx: &str) -> Result<CheckResult, CheckError> {
+    let mut result = CheckResult::new(ID);
     if !matches!(spdx, "GPL-3.0-only" | "GPL-3.0-or-later") {
         let diagnostic = format!(
-            "Unsupported license.spdx {spdx:?}. Expected GPL-3.0-only or GPL-3.0-or-later."
+            "Cannot verify LICENSE text for SPDX {spdx:?}; supported texts are GPL-3.0-only and GPL-3.0-or-later. Verify the matching license text manually."
         );
-        return Err(CheckError::Unavailable(ID, diagnostic));
+        result.warn(diagnostic);
+        return Ok(result);
     }
 
-    let mut result = CheckResult::new(ID);
     let unavailable = |error: ReadError| CheckError::Unavailable(ID, error.to_string());
     let contents = match fs.read(LICENSE_PATH) {
         Ok(contents) => contents,
@@ -59,7 +60,12 @@ mod tests {
     }
 
     fn assert_unavailable(root: &Path, diagnostic: &str) {
-        let error = check(root).unwrap_err();
+        let error = match check(root).unwrap() {
+            report if report.checks_errored == 1 => {
+                CheckError::Unavailable(ID, report.results[0].diagnostics.join(" "))
+            }
+            report => panic!("expected an execution-error result, got {report:?}"),
+        };
         assert!(
             matches!(&error, CheckError::Unavailable(ID, message) if message.contains(diagnostic)),
             "{error:?}"
@@ -107,13 +113,17 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_spdx_is_unavailable_even_when_license_is_missing() {
+    fn unsupported_spdx_is_a_nonblocking_warning_even_when_license_is_missing() {
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path();
         fs::write(root.join(CONFIG_FILE), "[license]\nspdx = 'MIT'\n").unwrap();
-        assert_unavailable(root, "Unsupported license.spdx \"MIT\"");
+        let report = check(root).unwrap();
+        assert!(!report.passed());
+        assert!(!report.has_blocking());
+        assert_eq!(report.checks_warned, 1);
+        assert!(report.results[0].diagnostics[0].contains("Cannot verify LICENSE text"));
         fs::write(root.join(LICENSE_PATH), GPL_V3_TEXT).unwrap();
-        assert_unavailable(root, "Unsupported license.spdx \"MIT\"");
+        assert_eq!(check(root).unwrap().checks_warned, 1);
     }
 
     #[test]
@@ -134,6 +144,7 @@ mod tests {
             preset: Preset::Ci,
             checks: ChecksConfig {
                 disable: CARGO_CHECKS.iter().map(|(id, _)| (*id).into()).collect(),
+                exceptions: Vec::new(),
             },
             ..CheckConfig::default()
         };

@@ -51,10 +51,11 @@ impl Msrv {
                 .and_then(|table| table.get("channel"))
                 .and_then(toml::Value::as_str)
                 .ok_or_else(invalid)?;
-            self.observe(
-                format!("{TOOLCHAIN_FILE}: toolchain.channel"),
-                Some(channel),
-            );
+            if exact_version(channel).is_none() {
+                self.result.warn(format!(
+                    "{TOOLCHAIN_FILE}: toolchain.channel uses {channel:?}; only the declared package rust-version and CI MSRV coverage are compared."
+                ));
+            }
         }
         Ok(())
     }
@@ -67,20 +68,23 @@ impl Msrv {
         for workflow in workflows {
             for (job_index, job) in workflow.jobs.iter().enumerate() {
                 for step in &job.steps {
-                    let Some(value) = step
-                        .toolchain_setup
-                        .as_ref()
-                        .and_then(|setup| setup.version_input())
-                    else {
+                    let Some(setup) = &step.toolchain_setup else {
                         continue;
                     };
+                    found = true;
                     let source = format!(
                         "{}: job {}, step {} toolchain",
                         workflow.path,
                         job_index + 1,
                         step.number
                     );
-                    found |= self.observe(source, Some(value));
+                    if let Some(value) = setup.version_input() {
+                        self.observe(source, Some(value));
+                    } else {
+                        self.result.warn(format!(
+                            "{source} uses a dynamic or unsupported toolchain input, so TraceJIT cannot confirm MSRV coverage."
+                        ));
+                    }
                 }
             }
         }
@@ -94,11 +98,13 @@ impl Msrv {
 
     fn observe(&mut self, source: String, value: Option<&str>) -> bool {
         let Some(version) = value.and_then(exact_version) else {
-            self.result.fail(if value.is_none() {
-                format!("{source} is missing.")
+            if value.is_none() {
+                self.result.fail(format!("{source} is missing."));
             } else {
-                format!("{source} must be an exact numeric Rust version.")
-            });
+                self.result.warn(format!(
+                    "{source} is not an exact numeric Rust version, so TraceJIT cannot confirm MSRV coverage."
+                ));
+            }
             return false;
         };
         if let Some((expected, declaration)) = &self.expected {
