@@ -76,11 +76,13 @@ fn check_server_exposes_one_read_only_tool_with_engine_results() {
     assert_eq!(result["isError"], false);
     assert_eq!(result["structuredContent"]["checks_run"], 1);
     assert_eq!(result["structuredContent"]["checks_passed"], 0);
+    assert_eq!(result["structuredContent"]["checks_failed"], 1);
+    assert_eq!(result["structuredContent"]["results"][0]["status"], "fail");
     assert!(
         result["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("FAIL 1/1")
+            .contains("1 失败")
     );
     assert_eq!(
         responses[4]["result"]["structuredContent"]["checks_passed"],
@@ -89,7 +91,6 @@ fn check_server_exposes_one_read_only_tool_with_engine_results() {
     for (index, message) in [
         (3, "invalid check selection"),
         (5, "invalid check configuration"),
-        (6, "unable to check Cargo workspace"),
         (7, "cannot open workspace root"),
         (8, "workspace_root must be an absolute path"),
     ] {
@@ -104,6 +105,14 @@ fn check_server_exposes_one_read_only_tool_with_engine_results() {
             "{error}"
         );
     }
+    let execution_error = &responses[6]["result"];
+    assert_eq!(execution_error["isError"], true);
+    assert_eq!(execution_error["structuredContent"]["status"], "error");
+    assert_eq!(execution_error["structuredContent"]["checks_errored"], 1);
+    assert_eq!(
+        execution_error["structuredContent"]["results"][0]["status"],
+        "error"
+    );
 
     let text = fs::read_to_string(stats).unwrap();
     let records: Vec<RunRecord> = text

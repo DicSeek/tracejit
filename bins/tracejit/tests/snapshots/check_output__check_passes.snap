@@ -1,5 +1,5 @@
 ---
 source: bins/tracejit/tests/check_output.rs
-expression: fixture.text(0, &[])
+expression: "fixture.text(0, &[])"
 ---
-tracejit check: PASS 3/3 (<elapsed> ms)
+TraceJIT · 3 通过 · 0 失败 · 0 警告 · 0 跳过 · 0 执行错误 · <elapsed> ms

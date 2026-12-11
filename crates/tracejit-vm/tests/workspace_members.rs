@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 use tracejit_vm::cargo::{PreflightOutcome, run};
-use tracejit_vm::check::{CheckError, check_workspace};
+use tracejit_vm::check::{CheckStatus, check_workspace};
 
 fn write_package(root: &Path, path: &str, name: &str, sections: &str) {
     let directory = root.join(path);
@@ -334,10 +334,18 @@ fn member_glob_with_a_valid_package_and_a_missing_manifest_fails_closed() {
     };
     assert_eq!(reason.guard_id, "cargo.workspace");
     assert!(reason.diagnostic.contains("crates/ghost/Cargo.toml"));
-    let result = check_workspace(root, None, Some(&["cargo.preflight".into()]));
+    let result = check_workspace(root, None, Some(&["cargo.preflight".into()]))
+        .expect("missing workspace manifests should be reported as execution errors");
+    assert_eq!(result.status, CheckStatus::Error);
     assert!(
-        matches!(&result, Err(CheckError::Unavailable("Cargo workspace", diagnostic))
-            if diagnostic.contains("crates/ghost/Cargo.toml")),
+        result.results.iter().any(|check| {
+            check.id == "cargo.preflight"
+                && check.status == CheckStatus::Error
+                && check
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.contains("crates/ghost/Cargo.toml"))
+        }),
         "{result:?}"
     );
 }

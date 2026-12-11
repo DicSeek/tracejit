@@ -145,6 +145,9 @@ fn readme_link_fixtures() {
     for path in paths.split_whitespace().chain(aliases) {
         write(&format!("[link]({path})"));
         let unsafe_link = "README.md:1: unsafe link.";
-        assert!(matches!(check(), Err(Unavailable(ID, text)) if text == unsafe_link));
+        let report = check().unwrap();
+        assert_eq!(report.checks_errored, 1);
+        assert_eq!(report.results[0].id, ID);
+        assert_eq!(report.results[0].diagnostics, [unsafe_link]);
     }
 }

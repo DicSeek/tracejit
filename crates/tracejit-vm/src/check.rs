@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use cap_std::{ambient_authority, fs::Dir, fs_utf8::Dir as Utf8Dir};
+use globset::{Glob, GlobMatcher};
 use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
@@ -145,6 +146,7 @@ impl Default for LicenseConfig {
 pub struct CargoConfig {
     pub require_lockfile: bool,
     pub msrv_consistency: bool,
+    pub require_consistent_versions: bool,
 }
 
 impl Default for CargoConfig {
@@ -152,6 +154,7 @@ impl Default for CargoConfig {
         Self {
             require_lockfile: true,
             msrv_consistency: true,
+            require_consistent_versions: true,
         }
     }
 }
@@ -218,30 +221,70 @@ pub struct ResolvedCiConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ChecksConfig {
     pub disable: Vec<String>,
+    pub exceptions: Vec<CheckException>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CheckException {
+    pub check: String,
+    /// Workspace-relative diagnostic path or glob, for example `tests/fixtures/**`.
+    pub path: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Serialize)]
 pub struct CheckResult {
     pub id: &'static str,
+    pub status: CheckStatus,
+    /// True only when the check completed and found no issue.
     pub passed: bool,
+    /// Whether this result blocks the command or push.
+    pub blocking: bool,
     pub diagnostics: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckStatus {
+    Pass,
+    Fail,
+    Warning,
+    Skipped,
+    Error,
 }
 
 impl CheckResult {
     fn new(id: &'static str) -> Self {
         Self {
             id,
+            status: CheckStatus::Pass,
             passed: true,
+            blocking: false,
             diagnostics: Vec::new(),
         }
     }
 
     fn add_native_check(&mut self, check: &NativeCheck) {
-        self.passed &= check.status == NativeStatus::Pass;
+        if check.status == NativeStatus::Fail {
+            self.passed = false;
+            self.status = CheckStatus::Fail;
+            self.blocking = true;
+        }
         self.diagnostics.extend(check.diagnostics.iter().cloned());
     }
 
     fn fail(&mut self, diagnostic: impl Into<String>) {
+        self.passed = false;
+        self.status = CheckStatus::Fail;
+        self.blocking = true;
+        self.diagnostics.push(diagnostic.into());
+    }
+
+    fn warn(&mut self, diagnostic: impl Into<String>) {
+        if self.status == CheckStatus::Pass {
+            self.status = CheckStatus::Warning;
+        }
         self.passed = false;
         self.diagnostics.push(diagnostic.into());
     }
@@ -249,45 +292,79 @@ impl CheckResult {
 
 #[derive(Debug, Serialize)]
 pub struct CheckReport {
+    pub status: CheckStatus,
     pub root: String,
     pub preset: Preset,
     pub checks_run: usize,
     pub checks_passed: usize,
+    pub checks_failed: usize,
+    pub checks_warned: usize,
+    pub checks_skipped: usize,
+    pub checks_errored: usize,
     pub elapsed_ms: u128,
     pub results: Vec<CheckResult>,
+    pub used_exceptions: Vec<UsedException>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub migration_notice: Option<&'static str>,
 }
 
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct UsedException {
+    pub check: String,
+    pub path: String,
+    pub reason: String,
+    pub findings: usize,
+}
+
 impl CheckReport {
     pub fn passed(&self) -> bool {
-        self.checks_passed == self.checks_run
+        self.results
+            .iter()
+            .all(|result| result.status == CheckStatus::Pass)
+    }
+
+    pub fn has_blocking(&self) -> bool {
+        self.results.iter().any(|result| result.blocking)
+    }
+
+    pub fn has_errors(&self) -> bool {
+        self.checks_errored > 0
     }
 
     pub fn text(&self, verbose: bool) -> String {
-        let outcome = if self.passed() {
-            format!("PASS {}/{}", self.checks_passed, self.checks_run)
-        } else {
-            format!(
-                "FAIL {}/{}",
-                self.checks_run - self.checks_passed,
-                self.checks_run
-            )
-        };
-        let mut output = format!("tracejit check: {outcome} ({} ms)", self.elapsed_ms);
+        let mut output = format!(
+            "TraceJIT · {} 通过 · {} 失败 · {} 警告 · {} 跳过 · {} 执行错误 · {} ms",
+            self.checks_passed,
+            self.checks_failed,
+            self.checks_warned,
+            self.checks_skipped,
+            self.checks_errored,
+            self.elapsed_ms
+        );
+        match self.status {
+            CheckStatus::Fail => output.push_str("\n结果：存在阻断项"),
+            CheckStatus::Error => output.push_str("\n结果：检查执行错误"),
+            CheckStatus::Warning => output.push_str("\n结果：有未阻断警告"),
+            CheckStatus::Pass | CheckStatus::Skipped => {}
+        }
         for result in &self.results {
-            if verbose {
-                let status = if result.passed { "PASS" } else { "FAIL" };
-                write!(output, "\n  {status} {}", result.id).unwrap();
+            if verbose
+                || matches!(
+                    result.status,
+                    CheckStatus::Fail | CheckStatus::Warning | CheckStatus::Error
+                )
+            {
+                let status = match result.status {
+                    CheckStatus::Pass => "通过",
+                    CheckStatus::Fail => "失败",
+                    CheckStatus::Warning => "警告",
+                    CheckStatus::Skipped => "跳过",
+                    CheckStatus::Error => "执行错误",
+                };
+                write!(output, "\n\n{status}  {}", result.id).unwrap();
                 for diagnostic in &result.diagnostics {
-                    write!(output, "\n    {}", single_line(diagnostic)).unwrap();
+                    write!(output, "\n  {}", single_line(diagnostic)).unwrap();
                 }
-            } else if !result.passed {
-                let diagnostic = result
-                    .diagnostics
-                    .first()
-                    .map_or_else(|| "Check failed.".into(), |text| single_line(text));
-                write!(output, "\n  FAIL {}  {diagnostic}", result.id).unwrap();
             }
         }
         if let Some(notice) = self.migration_notice {
@@ -343,14 +420,15 @@ pub fn check_and_record(
     let started = Instant::now();
     let (root, result) = check_workspace_once(root, preset_override, requested, started);
     let (status, elapsed_ms) = match &result {
-        Ok(report) if report.passed() => (RunStatus::Passed, report.elapsed_ms),
+        Ok(report) if report.has_errors() => (RunStatus::Error, report.elapsed_ms),
+        Ok(report) if !report.has_blocking() => (RunStatus::Passed, report.elapsed_ms),
         Ok(report) => (RunStatus::Failed, report.elapsed_ms),
         Err(_) => (RunStatus::Error, started.elapsed().as_millis()),
     };
     let failed = result
         .iter()
         .flat_map(|report| &report.results)
-        .filter(|check| !check.passed)
+        .filter(|check| check.status == CheckStatus::Fail)
         .map(|check| check.id);
     record_run(
         recorder,
@@ -396,33 +474,46 @@ fn check_open_workspace(
 
     let root_display = root.display().to_string();
     let mut results = Vec::with_capacity(selected.len());
-    let msrv = run_cargo_checks(root, &root_display, fs, &config, &selected, &mut results)?;
-    let scan_files = selected.contains(no_large_or_secret_files::ID);
-    let lockfile = results
-        .iter_mut()
-        .find(|result| result.id == LOCKFILE && config.cargo.require_lockfile);
-    let lockfile = match lockfile {
-        Some(result)
-            if fs
-                .exists(LOCKFILE_PATH)
-                .map_err(|error| CheckError::Unavailable(LOCKFILE, error.to_string()))? =>
-        {
-            Some(result)
+    let msrv = match run_cargo_checks(root, &root_display, fs, &config, &selected, &mut results) {
+        Ok(msrv) => msrv,
+        Err(error) => {
+            results.push(error_result(error));
+            None
         }
-        _ => None,
     };
-    if scan_files || lockfile.is_some() {
+    let scan_files = selected.contains(no_large_or_secret_files::ID);
+    let lockfile_exists = if selected.contains(LOCKFILE) && config.cargo.require_lockfile {
+        match fs.exists(LOCKFILE_PATH) {
+            Ok(exists) => exists,
+            Err(error) => {
+                results.push(error_result(CheckError::Unavailable(
+                    LOCKFILE,
+                    error.to_string(),
+                )));
+                false
+            }
+        }
+    } else {
+        false
+    };
+    if scan_files || lockfile_exists {
         let id = if scan_files {
             no_large_or_secret_files::ID
         } else {
             LOCKFILE
         };
-        let index =
-            git::worktree_index(root).map_err(|error| CheckError::Unavailable(id, error))?;
-        if let Some(result) = lockfile
+        let index = match git::worktree_index(root) {
+            Ok(index) => index,
+            Err(error) => {
+                results.push(error_result(CheckError::Unavailable(id, error)));
+                None
+            }
+        };
+        if lockfile_exists
             && index
                 .as_ref()
                 .is_some_and(|index| !git::tracks_regular_file(index, LOCKFILE_PATH))
+            && let Some(result) = results.iter_mut().find(|result| result.id == LOCKFILE)
         {
             result.fail("Cargo.lock must be tracked as a regular file in the Git index.");
         }
@@ -431,15 +522,24 @@ fn check_open_workspace(
         }
     }
     if selected.contains(license_text_present::ID) {
-        results.push(license_text_present::run(fs, &config.license.spdx)?);
+        match license_text_present::run(fs, &config.license.spdx) {
+            Ok(result) => results.push(result),
+            Err(error) => results.push(error_result(error)),
+        }
     }
     if selected.contains(readme_links::ID) {
-        results.push(readme_links::run(fs)?);
+        match readme_links::run(fs) {
+            Ok(result) => results.push(result),
+            Err(error) => results.push(error_result(error)),
+        }
     }
     if selected.contains(rust_leftovers::ID) {
-        results.push(rust_leftovers::run(root, fs)?);
+        match rust_leftovers::run(root, fs) {
+            Ok(result) => results.push(result),
+            Err(error) => results.push(error_result(error)),
+        }
     }
-    run_ci_checks(
+    if let Err(error) = run_ci_checks(
         root,
         &root_display,
         fs,
@@ -447,24 +547,85 @@ fn check_open_workspace(
         &selected,
         msrv,
         &mut results,
-    )?;
-    if selected.contains(CLEAN_WORKTREE) {
-        let clean = git::clean_worktree(root)
-            .map_err(|error| CheckError::Unavailable(CLEAN_WORKTREE, error))?;
-        let mut result = CheckResult::new(CLEAN_WORKTREE);
-        if !clean {
-            result.fail("Git worktree has changes.");
-        }
-        results.push(result);
+    ) {
+        let fallback = if selected.contains(msrv_consistency::ID) {
+            msrv_consistency::ID
+        } else if selected.contains(locked_flag::ID) {
+            locked_flag::ID
+        } else {
+            CI_CHECKS
+                .iter()
+                .find_map(|(id, _)| selected.contains(id).then_some(*id))
+                .unwrap_or("ci.required_workflows")
+        };
+        results.push(error_result_for(error, fallback));
     }
+    if selected.contains(CLEAN_WORKTREE) {
+        match git::clean_worktree(root) {
+            Ok(clean) => {
+                let mut result = CheckResult::new(CLEAN_WORKTREE);
+                if !clean {
+                    result.fail("Git worktree has changes.");
+                }
+                results.push(result);
+            }
+            Err(error) => {
+                results.push(error_result(CheckError::Unavailable(CLEAN_WORKTREE, error)))
+            }
+        }
+    }
+    let used_exceptions = apply_exceptions(&mut results, &config.checks.exceptions)?;
     results.sort_by_key(|result| result.id);
     Ok(CheckReport {
+        status: if results
+            .iter()
+            .any(|result| result.status == CheckStatus::Error)
+        {
+            CheckStatus::Error
+        } else if results
+            .iter()
+            .any(|result| result.status == CheckStatus::Fail)
+        {
+            CheckStatus::Fail
+        } else if results
+            .iter()
+            .any(|result| result.status == CheckStatus::Warning)
+        {
+            CheckStatus::Warning
+        } else if results
+            .iter()
+            .any(|result| result.status == CheckStatus::Skipped)
+        {
+            CheckStatus::Skipped
+        } else {
+            CheckStatus::Pass
+        },
         root: root_display,
         preset,
         checks_run: results.len(),
-        checks_passed: results.iter().filter(|result| result.passed).count(),
+        checks_passed: results
+            .iter()
+            .filter(|result| result.status == CheckStatus::Pass)
+            .count(),
+        checks_failed: results
+            .iter()
+            .filter(|result| result.status == CheckStatus::Fail)
+            .count(),
+        checks_warned: results
+            .iter()
+            .filter(|result| result.status == CheckStatus::Warning)
+            .count(),
+        checks_skipped: results
+            .iter()
+            .filter(|result| result.status == CheckStatus::Skipped)
+            .count(),
+        checks_errored: results
+            .iter()
+            .filter(|result| result.status == CheckStatus::Error)
+            .count(),
         elapsed_ms: started.elapsed().as_millis(),
         results,
+        used_exceptions,
         migration_notice,
     })
 }
@@ -690,6 +851,28 @@ fn invalid_config(error: impl fmt::Display) -> CheckError {
     CheckError::InvalidConfig(error.to_string())
 }
 
+fn error_result(error: CheckError) -> CheckResult {
+    let (id, diagnostic) = match error {
+        CheckError::Unavailable(id, diagnostic) => (id, diagnostic),
+        other => ("check.execution", other.to_string()),
+    };
+    let mut result = CheckResult::new(id);
+    result.status = CheckStatus::Error;
+    result.passed = false;
+    result.blocking = true;
+    result.diagnostics.push(diagnostic);
+    result
+}
+
+fn error_result_for(error: CheckError, fallback_id: &'static str) -> CheckResult {
+    match error {
+        CheckError::Unavailable("Cargo workspace" | "GitHub Actions", diagnostic) => {
+            error_result(CheckError::Unavailable(fallback_id, diagnostic))
+        }
+        error => error_result(error),
+    }
+}
+
 fn invalid_toml(error: toml::de::Error) -> CheckError {
     // Parser errors can quote field values, including literal rule needles.
     let message = error.message();
@@ -721,7 +904,94 @@ fn validate_config(config: &CheckConfig) -> Result<(), CheckError> {
             )));
         }
     }
+    for (index, exception) in config.checks.exceptions.iter().enumerate() {
+        if exception.check != no_large_or_secret_files::ID {
+            return Err(CheckError::InvalidConfig(format!(
+                "checks.exceptions[{index}].check currently supports only {}",
+                no_large_or_secret_files::ID
+            )));
+        }
+        if exception.reason.trim().is_empty() || exception.reason.contains(char::is_control) {
+            return Err(CheckError::InvalidConfig(format!(
+                "checks.exceptions[{index}].reason must be non-empty and single-line"
+            )));
+        }
+        if exception.path.is_empty()
+            || exception.path.starts_with('/')
+            || exception.path.contains(['\\', ':'])
+            || exception
+                .path
+                .split('/')
+                .any(|part| part == ".." || part == "." || part.is_empty())
+        {
+            return Err(CheckError::InvalidConfig(format!(
+                "checks.exceptions[{index}].path must be a safe workspace-relative path or glob"
+            )));
+        }
+        Glob::new(&exception.path).map_err(|_| {
+            CheckError::InvalidConfig(format!(
+                "checks.exceptions[{index}].path is not a valid glob"
+            ))
+        })?;
+    }
     validate_ci_config(&config.ci)
+}
+
+fn apply_exceptions(
+    results: &mut [CheckResult],
+    exceptions: &[CheckException],
+) -> Result<Vec<UsedException>, CheckError> {
+    let mut used = Vec::new();
+    for exception in exceptions {
+        let matcher: GlobMatcher = Glob::new(&exception.path)
+            .map_err(|_| CheckError::InvalidConfig("invalid exception glob".into()))?
+            .compile_matcher();
+        let Some(result) = results
+            .iter_mut()
+            .find(|result| result.id == exception.check)
+        else {
+            continue;
+        };
+        let mut remaining = Vec::with_capacity(result.diagnostics.len());
+        let mut findings = 0;
+        for diagnostic in result.diagnostics.drain(..) {
+            if exception_path(&diagnostic).is_some_and(|path| matcher.is_match(path)) {
+                findings += 1;
+            } else {
+                remaining.push(diagnostic);
+            }
+        }
+        result.diagnostics = remaining;
+        if findings > 0 {
+            used.push(UsedException {
+                check: exception.check.clone(),
+                path: exception.path.clone(),
+                reason: exception.reason.clone(),
+                findings,
+            });
+        }
+        if result.diagnostics.is_empty() && result.status == CheckStatus::Fail {
+            result.status = CheckStatus::Skipped;
+            result.blocking = false;
+        }
+    }
+    Ok(used)
+}
+
+fn exception_path(diagnostic: &str) -> Option<&str> {
+    let start = diagnostic.find('"')? + 1;
+    let tail = &diagnostic[start..];
+    let end = tail.find('"').or_else(|| tail.find(": "))?;
+    let path = &tail[..end];
+    let reason = tail[end..].to_ascii_lowercase();
+    let eligible = [
+        "tracked .env file",
+        "private key header",
+        "file exceeds the 4 mib limit",
+    ]
+    .iter()
+    .any(|reason_text| reason.contains(reason_text));
+    (eligible && !path.is_empty() && !path.contains(char::is_control)).then_some(path)
 }
 
 fn validate_ci_config(config: &CiConfig) -> Result<(), CheckError> {
@@ -910,49 +1180,129 @@ fn run_cargo_checks(
             inheritance = Some(workspace_inherit::run(index));
         }
     };
-    let outcome = cargo::run_for_standard_checks(
+    let outcome = match cargo::run_for_standard_checks(
         root,
         root_display.into(),
         &params,
         inspect_index.then_some(&mut inspect),
-    )
-    .map_err(|error| CheckError::Unavailable("Cargo workspace", error))?;
+    ) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let id = if check_msrv {
+                msrv_consistency::ID
+            } else if check_inheritance {
+                workspace_inherit::ID
+            } else if check_drift {
+                dep_drift::ID
+            } else if check_publishable {
+                path_dep_publishable::ID
+            } else if check_metadata {
+                release_metadata_complete::ID
+            } else {
+                groups.peek().map_or("cargo.preflight", |(id, _)| *id)
+            };
+            results.push(error_result(CheckError::Unavailable(id, error)));
+            return Ok(None);
+        }
+    };
     let report = match outcome {
-        cargo::PreflightOutcome::Report { report, .. } => native_report("Cargo workspace", report)?,
+        cargo::PreflightOutcome::Report { report, .. } => {
+            match native_report("Cargo workspace", report) {
+                Ok(report) => report,
+                Err(error) => {
+                    let id = if check_msrv {
+                        msrv_consistency::ID
+                    } else if check_inheritance {
+                        workspace_inherit::ID
+                    } else if check_drift {
+                        dep_drift::ID
+                    } else if check_publishable {
+                        path_dep_publishable::ID
+                    } else if check_metadata {
+                        release_metadata_complete::ID
+                    } else {
+                        groups.peek().map_or("cargo.preflight", |(id, _)| *id)
+                    };
+                    results.push(error_result(CheckError::Unavailable(id, error.to_string())));
+                    return Ok(None);
+                }
+            }
+        }
         cargo::PreflightOutcome::Deopt { reason, .. } => {
-            return Err(CheckError::Unavailable(
-                "Cargo workspace",
-                reason.diagnostic,
-            ));
+            let id = if check_msrv {
+                msrv_consistency::ID
+            } else if check_inheritance {
+                workspace_inherit::ID
+            } else if check_drift {
+                dep_drift::ID
+            } else if check_publishable {
+                path_dep_publishable::ID
+            } else if check_metadata {
+                release_metadata_complete::ID
+            } else {
+                groups.peek().map_or("cargo.preflight", |(id, _)| *id)
+            };
+            results.push(error_result(CheckError::Unavailable(id, reason.diagnostic)));
+            return Ok(None);
         }
     };
     if let Some(result) = inheritance {
-        results.push(result?);
+        match result {
+            Ok(result) => results.push(result),
+            Err(error) => results.push(error_result_for(error, workspace_inherit::ID)),
+        }
     }
     if let Some(result) = drift {
-        results.push(result.map_err(|error| CheckError::Unavailable("Cargo workspace", error))?);
+        match result {
+            Ok(result) => results.push(result),
+            Err(error) => results.push(error_result_for(
+                CheckError::Unavailable(dep_drift::ID, error),
+                dep_drift::ID,
+            )),
+        }
     }
     if let Some(result) = publishable {
-        results.push(result?);
+        match result {
+            Ok(result) => results.push(result),
+            Err(error) => results.push(error_result_for(error, path_dep_publishable::ID)),
+        }
     }
     if let Some(result) = metadata {
-        results.push(result?);
+        match result {
+            Ok(result) => results.push(result),
+            Err(error) => results.push(error_result_for(error, release_metadata_complete::ID)),
+        }
     }
     for &(id, native_ids) in groups {
         let mut result = CheckResult::new(id);
         for native_id in native_ids {
-            let check = report
-                .checks
-                .iter()
-                .find(|check| check.id == *native_id)
-                .ok_or_else(|| {
-                    CheckError::Unavailable(id, format!("native report omitted {native_id}"))
-                })?;
-            result.add_native_check(check);
+            if *native_id == "consistent_versions" && !config.cargo.require_consistent_versions {
+                continue;
+            }
+            let check = report.checks.iter().find(|check| check.id == *native_id);
+            if let Some(check) = check {
+                result.add_native_check(check);
+            } else {
+                result.status = CheckStatus::Error;
+                result.passed = false;
+                result.blocking = true;
+                result
+                    .diagnostics
+                    .push(format!("native report omitted {native_id}"));
+            }
         }
         results.push(result);
     }
-    msrv
+    match msrv {
+        Ok(msrv) => Ok(msrv),
+        Err(error) => {
+            results.push(error_result(CheckError::Unavailable(
+                msrv_consistency::ID,
+                error.to_string(),
+            )));
+            Ok(None)
+        }
+    }
 }
 
 fn run_ci_checks(

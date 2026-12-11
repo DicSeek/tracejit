@@ -123,7 +123,13 @@ fn check(
             } else {
                 println!("{}", report.text(verbose));
             }
-            Ok(ExitCode::from(u8::from(!report.passed())))
+            Ok(ExitCode::from(if report.has_errors() {
+                2
+            } else if report.has_blocking() {
+                1
+            } else {
+                0
+            }))
         }
         Err(error) => {
             if json {

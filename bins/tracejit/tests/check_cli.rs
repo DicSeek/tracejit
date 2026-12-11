@@ -144,6 +144,37 @@ fn check_rejects_config_larger_than_four_mib() {
 }
 
 #[test]
+fn row_execution_errors_continue_independent_checks_and_return_two() {
+    let workspace = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("LICENSE")).unwrap();
+    let workflow = root.join(".github/workflows/ci.yml");
+    fs::create_dir_all(workflow.parent().unwrap()).unwrap();
+    fs::write(&workflow, "on: [push, pull_request]\njobs: {}\n").unwrap();
+
+    let output = cli(&state.path().join("runs.jsonl"))
+        .args(["check", "--json", "--workspace-root"])
+        .arg(root)
+        .args([
+            "--check",
+            "license.text_present",
+            "--check",
+            "ci.required_triggers",
+        ])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(report["status"], "error");
+    assert_eq!(report["checks_errored"], 1);
+    assert_eq!(report["checks_passed"], 1);
+    assert_eq!(report["results"][0]["id"], "ci.required_triggers");
+    assert_eq!(report["results"][1]["id"], "license.text_present");
+    assert_eq!(report["results"][1]["status"], "error");
+}
+
+#[test]
 fn recorder_failure_preserves_check_status_and_report() {
     let workspace = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();

@@ -85,6 +85,8 @@ impl CheckFixture {
         for (result, &(id, passed)) in results.iter().zip(expected) {
             assert_eq!(result["id"], id);
             assert_eq!(result["passed"], passed, "{result}");
+            assert_eq!(result["blocking"], !passed, "{result}");
+            assert_eq!(result["status"], if passed { "pass" } else { "fail" });
         }
     }
 }
@@ -94,15 +96,13 @@ fn normalize_text(text: String, root: &Path) -> String {
     let first_line = text
         .split_once('\n')
         .map_or(text.as_str(), |(line, _)| line);
-    if (first_line.starts_with("tracejit check: PASS ")
-        || first_line.starts_with("tracejit check: FAIL "))
-        && let Some((_, elapsed)) = first_line
-            .strip_suffix(" ms)")
-            .and_then(|line| line.rsplit_once(" ("))
+    if let Some((_, elapsed)) = first_line
+        .strip_suffix(" ms")
+        .and_then(|line| line.rsplit_once(" · "))
         && !elapsed.is_empty()
         && elapsed.bytes().all(|byte| byte.is_ascii_digit())
     {
-        let end = first_line.len() - " ms)".len();
+        let end = first_line.len() - " ms".len();
         text.replace_range(end - elapsed.len()..end, "<elapsed>");
     }
     text
@@ -147,6 +147,25 @@ fn check_fails_in_stable_order() {
         "README.md:3: missing link target."
     );
     insta::assert_snapshot!(fixture.text(1, &args));
+}
+
+#[test]
+fn check_reports_nonblocking_warnings_as_not_passed() {
+    let fixture = CheckFixture::new();
+    fs::write(
+        fixture.root.join(WORKFLOW_PATH),
+        WORKFLOW.replace("cargo test --locked", "echo ${{ github.ref }}"),
+    )
+    .unwrap();
+    let args = ["--check", "ci.locked_flag"];
+    let report = fixture.json(0, &args);
+    let result = &report["results"][0];
+    assert_eq!(result["status"], "warning");
+    assert_eq!(result["passed"], false);
+    assert_eq!(result["blocking"], false);
+    assert_eq!(report["checks_warned"], 1);
+    let text = fixture.text(0, &args);
+    assert!(text.contains("警告  ci.locked_flag"), "{text}");
 }
 
 #[test]

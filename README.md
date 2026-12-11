@@ -27,21 +27,21 @@ checks.
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | All selected checks passed |
-| `1` | One or more checks failed |
-| `2` | Invalid configuration or the engine could not check the input |
+| `0` | No rule failures; warnings may be present and are shown in the report |
+| `1` | One or more enabled rules confirmed a failure |
+| `2` | Invalid configuration or a check execution error; takes precedence over rule failures |
 
 ## Repository configuration
 
-`tracejit init` creates an optional `.tracejit.toml` at the workspace root.
+`tracejit init` creates an optional `.tracejit.toml` at the workspace root and reads the SPDX license from Cargo manifests, falling back to GPL-3.0-only when it cannot identify one.
 Use `tracejit init --migrate` to copy CI settings and literal rules from
 `.tracejit-ci.json` into TOML. The default `rust-personal` preset covers Cargo
-preflight, the lockfile, workspace inheritance, dependency drift, MSRV consistency,
+lockfile and preflight, workspace inheritance, dependency drift, MSRV consistency,
 publishable path dependencies, release metadata completeness, license SPDX metadata
 and text, CI workflow presence, triggers, `--locked`, and configured literal rules.
 It flags Git-tracked files that contain private key headers, exceed size limits,
 or are named `.env`. The `ci` preset selects the `ci.*` checks. The `release`
-preset adds `git.clean_worktree` to `rust-personal`, requiring a clean Git worktree.
+preset adds `git.clean_worktree` to `rust-personal`, requiring a clean Git worktree. The `ci` preset runs only `ci.*` checks.
 `--preset` overrides the configured preset. `tracejit list` prints all 17 check IDs.
 
 ```toml
@@ -53,6 +53,7 @@ spdx = "GPL-3.0-only"
 [cargo]
 require_lockfile = true
 msrv_consistency = true
+require_consistent_versions = true
 
 [ci]
 required_workflows = ["ci.yml"]
@@ -78,6 +79,9 @@ A nonempty list scopes those checks to the listed files. Omitting
 `required_triggers = []` to clear the trigger requirements.
 `ci.require_locked_flag` defaults to requiring `--locked` for direct `cargo build`,
 `cargo test`, and `cargo clippy` commands in workflow steps.
+Steps containing GitHub Actions expressions still have identifiable static commands checked; unparsed lines produce a warning and are not treated as fully verified. Set `cargo.require_consistent_versions = false` to allow independently versioned workspace crates.
+Each JSON result exposes `status`, `passed`, and `blocking`. A warning has `passed: false` and `blocking: false`, meaning the check could not fully confirm its result without blocking the command. Unsupported license text produces a manual verification warning.
+The report-level `status` and counts distinguish pass, failure, warning, skip, and execution error. Execution errors remain distinct from rule failures and return exit code `2`, including when a rule also fails. MCP sets `isError: true` for execution errors.
 
 Set `ci.gate_scope_required_workflows = true` to scope native Gate trigger checks
 to a nonempty effective workflow list. TraceJIT uses this with `ci.yml` for formal
@@ -87,6 +91,19 @@ Each `[[ci.rules]]` entry has a unique `id`, a workspace-relative `file`, and
 at least one required (`contains`) or forbidden (`not_contains`) literal string.
 `checks.disable` omits the listed IDs from presets and rejects explicit
 `--check` requests for them.
+For intentional scanner samples, add a reasoned path exception for one check and path. Currently only
+`git.no_large_or_secret_files` supports exceptions:
+
+```toml
+[[checks.exceptions]]
+check = "git.no_large_or_secret_files"
+path = "tests/fixtures/private-key.txt"
+reason = "Fixture used to test the private key scanner"
+```
+
+`path` is a workspace-relative glob and cannot escape the workspace. Only matching file findings are
+skipped; other files continue to be checked. Detailed JSON reports list only exceptions actually used
+in `used_exceptions`.
 
 `docs.readme_links` checks relative links in `README.md`. `rust.leftovers`
 looks for `dbg!`, `todo!`, and `unimplemented!` in production Rust code. Both
@@ -113,14 +130,15 @@ hooks directory for regular and linked worktrees. An explicit `core.hooksPath`
 must resolve to that directory without crossing symbolic links.
 
 Git invokes `tracejit hook run` in the worktree being pushed. It runs the
-`release` preset, uses the same exit codes as `tracejit check`, and records
-one run in local stats. The exact value `TRACEJIT_SKIP=1` skips checks for that
+`rust-personal` preset by default; run `tracejit hook run --preset release` for strict release checks.
+Failures block the push while warnings remain visible and non-blocking. Each run records one entry in local stats. The exact value `TRACEJIT_SKIP=1` skips checks for that
 push and records `skipped` with reason code `TRACEJIT_SKIP`.
 
-Repeated installation succeeds if the script matches byte for byte.
-`tracejit hook uninstall` removes that exact script and leaves the hooks
-directory in place. Both commands refuse an existing user hook or an edited
-managed hook. The script uses the absolute path of the installing executable.
+Use `tracejit hook upgrade` to explicitly upgrade an exact older v1 TraceJIT-managed script.
+Repeated installation succeeds if the current script matches byte for byte.
+`tracejit hook uninstall` removes that exact current script and leaves the hooks
+directory in place. Install, upgrade, and uninstall refuse user hooks, edited managed hooks, and
+unknown older versions. The script uses the absolute path of the installing executable.
 
 ## MCP
 
