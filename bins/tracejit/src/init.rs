@@ -43,6 +43,49 @@ pub(crate) fn run(options: Init) -> Result<()> {
     })?;
     let mut workspace = ReadOnlyFs::open(&root)?;
     let mut intended = CheckConfig::default();
+    let mut detected_license = None;
+    let mut cargo_layout = None;
+    let mut publishing_hint = None;
+    if workspace.exists("Cargo.toml")? {
+        let manifest = workspace.read("Cargo.toml")?;
+        let document: toml::Value =
+            toml::from_str(&manifest).context("Cargo.toml is not valid TOML")?;
+        cargo_layout = Some(if document.get("workspace").is_some() {
+            "Cargo workspace"
+        } else if document.get("package").is_some() {
+            "Cargo package"
+        } else {
+            "virtual or unsupported Cargo manifest"
+        });
+        let workspace_publish = document
+            .get("workspace")
+            .and_then(|workspace| workspace.get("package"))
+            .and_then(|package| package.get("publish"))
+            .and_then(toml::Value::as_bool);
+        let package_publish = document
+            .get("package")
+            .and_then(|package| package.get("publish"))
+            .and_then(toml::Value::as_bool);
+        publishing_hint = match (workspace_publish, package_publish) {
+            (Some(false), _) => Some("workspace package publishing defaults to disabled"),
+            (_, Some(false)) => Some("root package is marked publish = false"),
+            _ => None,
+        };
+        detected_license = document
+            .get("workspace")
+            .and_then(|workspace| workspace.get("package"))
+            .and_then(|package| package.get("license"))
+            .or_else(|| {
+                document
+                    .get("package")
+                    .and_then(|package| package.get("license"))
+            })
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned);
+        if let Some(license) = &detected_license {
+            intended.license.spdx = license.clone();
+        }
+    }
     let mut missing_legacy = false;
     if options.migrate {
         let MigrationInput {
@@ -98,6 +141,19 @@ pub(crate) fn run(options: Init) -> Result<()> {
         println!("Created {CONFIG_FILE} with defaults because {LEGACY_CONFIG_FILE} is absent.");
     } else {
         println!("Created {CONFIG_FILE}.");
+    }
+    if let Some(layout) = cargo_layout {
+        println!("Detected {layout}; publishing checks are resolved per crate.");
+    } else {
+        println!(
+            "No Cargo.toml found; created generic defaults. Run init at the Cargo workspace root to detect its settings."
+        );
+    }
+    if let Some(hint) = publishing_hint {
+        println!("Detected {hint}.");
+    }
+    if let Some(license) = detected_license {
+        println!("Using SPDX license {license} from Cargo.toml.");
     }
     Ok(())
 }

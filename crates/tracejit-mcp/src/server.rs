@@ -77,11 +77,14 @@ fn check_tool_result(name: &str, arguments: Value, recorder: Option<&RunRecorder
         .map_err(|error| error.to_string())
     })();
     match result {
-        Ok(report) => json!({
-            "content": [{"type": "text", "text": report.text(false)}],
-            "structuredContent": report,
-            "isError": false
-        }),
+        Ok(report) => {
+            let is_error = report.has_errors();
+            json!({
+                "content": [{"type": "text", "text": report.text(false)}],
+                "structuredContent": report,
+                "isError": is_error
+            })
+        }
         Err(error) => json!({
             "content": [{"type": "text", "text": error}],
             "structuredContent": {"status": "error", "error": error},

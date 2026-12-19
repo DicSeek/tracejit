@@ -65,6 +65,29 @@ fn ordinary_init_creates_defaults_and_does_not_clobber() {
 }
 
 #[test]
+fn init_detects_workspace_license_without_rewriting_existing_config() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace.package]\nlicense = 'MIT'\n[workspace]\nmembers = []\n",
+    )
+    .unwrap();
+    let output = init(root).output().unwrap();
+    assert_success(&output);
+    assert_eq!(read_config(root).license.spdx, "MIT");
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("Using SPDX license MIT")
+    );
+
+    let existing = fs::read(root.join(CONFIG_FILE)).unwrap();
+    assert_rejected(init(root).output().unwrap(), "already exists");
+    assert_eq!(fs::read(root.join(CONFIG_FILE)).unwrap(), existing);
+}
+
+#[test]
 fn init_targets_the_selected_workspace() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path().join("work space");

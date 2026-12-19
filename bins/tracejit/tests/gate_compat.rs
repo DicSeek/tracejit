@@ -429,7 +429,7 @@ fn preflight_distinguishes_business_failures_guards_and_errors() {
     write(
         root,
         "Cargo.toml",
-        format!("{MANIFEST}\n[[example]]\nname = 'example'\n"),
+        format!("{MANIFEST}\n[[bench]]\nname = 'bench'\n"),
     );
     let body = gate(
         root,

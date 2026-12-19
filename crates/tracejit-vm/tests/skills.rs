@@ -5,7 +5,7 @@ use std::fs;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tracejit_core::{ExecuteRequest, ExecuteResult, REPO_CI_COMPLIANCE, RUST_WORKSPACE_PREFLIGHT};
-use tracejit_vm::check::{CheckError, check_workspace};
+use tracejit_vm::check::{CheckStatus, check_workspace};
 use tracejit_vm::run_fast;
 
 fn write(root: &std::path::Path, path: &str, contents: &str) {
@@ -125,6 +125,31 @@ fn supports_workspace_inheritance_globs_excludes_and_local_lock_packages() {
             .iter()
             .any(|package| package["name"] == "serde")
     );
+}
+
+#[test]
+fn supports_member_example_targets() {
+    let root = workspace();
+    write(
+        root.path(),
+        "crates/app/Cargo.toml",
+        r#"
+[package]
+name = "app"
+version.workspace = true
+license.workspace = true
+[dependencies]
+serde.workspace = true
+utils = { path = "../utils" }
+
+[[example]]
+name = "demo"
+path = "examples/demo.rs"
+"#,
+    );
+
+    let report = fast_report(run(root.path(), RUST_WORKSPACE_PREFLIGHT, json!({})));
+    assert_eq!(report["workspace"]["member_count"], 2);
 }
 
 #[test]
@@ -340,11 +365,19 @@ fn unresolved_workspace_member_patterns_deopt() {
         assert_eq!(reason.guard_id, "cargo.workspace");
         assert!(reason.diagnostic.contains(pattern));
 
-        let result = check_workspace(root.path(), None, Some(&["cargo.preflight".into()]));
+        let report = check_workspace(root.path(), None, Some(&["cargo.preflight".into()]))
+            .expect("workspace input errors should be represented in the report");
+        assert_eq!(report.status, CheckStatus::Error);
         assert!(
-            matches!(&result, Err(CheckError::Unavailable("Cargo workspace", diagnostic))
-                if diagnostic.contains(pattern)),
-            "{result:?}"
+            report.results.iter().any(|result| {
+                result.id == "cargo.preflight"
+                    && result.status == CheckStatus::Error
+                    && result
+                        .diagnostics
+                        .iter()
+                        .any(|diagnostic| diagnostic.contains(pattern))
+            }),
+            "{report:?}"
         );
     }
 }

@@ -893,6 +893,7 @@ fn validate_supported_tables(manifest: &Manifest, root: bool) -> Result<(), Stri
         "target",
         "lib",
         "bin",
+        "example",
         "features",
         "profile",
         "patch",

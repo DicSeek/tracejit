@@ -1,11 +1,21 @@
 use super::{CheckError, CheckResult};
 use crate::cargo::WorkspaceIndex;
+use toml::Value;
 
 pub(super) const ID: &str = "cargo.path_dep_publishable";
 
 pub(super) fn run(index: &WorkspaceIndex<'_>) -> Result<CheckResult, CheckError> {
     let mut result = CheckResult::new(ID);
     for &member in index.members {
+        let publish = index
+            .package_field(member, "publish")
+            .map_err(|error| CheckError::Unavailable(ID, error))?
+            .0;
+        if matches!(publish, Some(Value::Boolean(false)))
+            || matches!(publish, Some(Value::Array(registries)) if registries.is_empty())
+        {
+            continue;
+        }
         for dependency in &member.declared_deps {
             let location = || format!("{}: path dependency `{}`", member.manifest, dependency.name);
             let unavailable =
@@ -42,6 +52,9 @@ mod tests {
         let report = check_workspace(root, None, Some(&[ID.into()]))?;
         let [result] = report.results.try_into().unwrap();
         assert_eq!(result.id, ID);
+        if result.status == super::super::CheckStatus::Error {
+            return Err(CheckError::Unavailable(ID, result.diagnostics.join(" ")));
+        }
         Ok(result)
     }
 
@@ -89,6 +102,36 @@ direct = { package = 'lib', path = '../lib', version = '1' }
             }
         }
         assert_eq!(gate_check_group(ID), None);
+    }
+
+    #[test]
+    fn private_publishers_do_not_need_publishable_path_dependencies() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        write_fixture(
+            root,
+            "Cargo.toml",
+            "workspace.members = ['private-app', 'public-app']\n",
+        );
+        write_fixture(
+            root,
+            "private-app/Cargo.toml",
+            "[package]\nname = 'private-app'\nversion = '1.0.0'\npublish = false\n[dependencies]\nlocal = { path = '../local' }\n",
+        );
+        write_fixture(
+            root,
+            "public-app/Cargo.toml",
+            "[package]\nname = 'public-app'\nversion = '1.0.0'\n[dependencies]\nlocal = { path = '../local' }\n",
+        );
+        write_fixture(
+            root,
+            "local/Cargo.toml",
+            "[package]\nname='local'\nversion='1.0.0'\n",
+        );
+        let result = check(root).unwrap();
+        assert!(!result.passed);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert!(result.diagnostics[0].starts_with("public-app/Cargo.toml:"));
     }
 
     #[test]

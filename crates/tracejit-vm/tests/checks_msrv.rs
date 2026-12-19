@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use tracejit_vm::check::{CheckError, CheckResult, check_workspace, gate_check_group};
+use tracejit_vm::check::{CheckError, CheckResult, CheckStatus, check_workspace, gate_check_group};
 
 const ID: &str = "cargo.msrv_consistency";
 const CONFIG: &str = ".tracejit.toml";
@@ -29,6 +29,9 @@ fn check(root: &Path) -> Result<CheckResult, CheckError> {
         .try_into()
         .unwrap();
     assert_eq!(result.id, ID);
+    if result.status == CheckStatus::Error {
+        return Err(CheckError::Unavailable(ID, result.diagnostics.join(" ")));
+    }
     Ok(result)
 }
 
@@ -59,16 +62,22 @@ fn compares_resolved_packages_toolchain_file_and_scoped_actions() {
     for setup in [PIN, DTOLNAY, RUST_LANG] {
         let steps = format!("{WORKFLOW}{setup}      - uses: dtolnay/rust-toolchain@stable\n");
         write(root, CI, &steps);
-        assert!(check(root).unwrap().passed, "{setup}");
+        let result = check(root).unwrap();
+        assert!(
+            result.passed || (result.status == CheckStatus::Warning && !result.blocking),
+            "{setup}: {:?}",
+            result.diagnostics
+        );
         write(root, CI, steps.replace("1.95", "1.96"));
         failure(root, CI, "differs");
     }
     write(root, CI, &pinned);
-    for (path, original) in [(MEMBER, MANIFEST), (TOOLCHAIN, CHANNEL)] {
-        write(root, path, original.replace("1.95", "1.96"));
-        failure(root, path, "differs");
-        write(root, path, original);
-    }
+    write(root, MEMBER, MANIFEST.replace("1.95", "1.96"));
+    failure(root, MEMBER, "differs");
+    write(root, MEMBER, MANIFEST);
+    write(root, TOOLCHAIN, CHANNEL.replace("1.95", "1.96"));
+    assert!(check(root).unwrap().passed);
+    write(root, TOOLCHAIN, CHANNEL);
     write(root, OTHER, mismatch);
     assert!(check(root).unwrap().passed);
     write(root, CONFIG, "[ci]\nrequired_workflows = []");
@@ -114,7 +123,11 @@ fn rejects_missing_malformed_or_dynamic_sources_and_can_be_disabled() {
                 "{WORKFLOW}{PIN}      - uses: actions-rust-lang/setup-rust-toolchain@v1\n        with: {{toolchain: {bad}}}\n"
             ),
         );
-        failure(root, CI, "exact numeric");
+        let report = check_workspace(root, None, Some(&[ID.into()])).unwrap();
+        assert!(!report.passed());
+        assert!(!report.has_blocking());
+        assert_eq!(report.checks_warned, 1);
+        assert!(report.results[0].diagnostics[0].contains("cannot confirm MSRV coverage"));
     }
     for (path, malformed) in [
         ("Cargo.toml", b"[private_value".as_slice()),

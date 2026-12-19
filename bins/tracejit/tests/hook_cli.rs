@@ -7,7 +7,7 @@ use tracejit_vm::check::check_ids;
 use tracejit_vm::stats::{RunRecord, RunSource, RunStatus};
 
 const BIN: &str = env!("CARGO_BIN_EXE_tracejit");
-const MARKER: &str = "# tracejit-managed-hook:v1";
+const MARKER: &str = "# tracejit-managed-hook:v2";
 
 struct Fixture {
     directory: TempDir,
@@ -172,8 +172,8 @@ fn lifecycle_is_idempotent_and_git_runs_the_quoted_executable() {
     assert_eq!(snapshot(&hook), installed);
     let output = success(fixture.git(&fixture.root).args(["hook", "run", "pre-push"]));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("tracejit check: PASS")
-            || String::from_utf8_lossy(&output.stdout).contains("tracejit check: PASS"),
+        String::from_utf8_lossy(&output.stderr).contains("TraceJIT ·")
+            || String::from_utf8_lossy(&output.stdout).contains("TraceJIT ·"),
         "{output:?}"
     );
     let records = fixture.records();
@@ -198,7 +198,7 @@ fn existing_hooks_keep_their_contents_permissions_and_mtime() {
     success(&mut fixture.hook("install"));
     let managed = fs::read_to_string(&hook).unwrap();
     let edited = managed.replace("hook run", "hook xxx");
-    let different_version = managed.replace("tracejit-managed-hook:v1", "tracejit-managed-hook:v2");
+    let different_version = managed.replace("tracejit-managed-hook:v2", "tracejit-managed-hook:v3");
     for script in ["#!/bin/sh\nexit 0\n", &edited, &different_version] {
         fs::write(&hook, script).unwrap();
         #[cfg(unix)]
@@ -213,6 +213,22 @@ fn existing_hooks_keep_their_contents_permissions_and_mtime() {
         }
     }
     assert!(!fixture.stats.exists());
+}
+
+#[test]
+fn explicit_upgrade_replaces_only_the_exact_previous_managed_hook() {
+    let fixture = Fixture::new();
+    success(&mut fixture.hook("install"));
+    let hook = fixture.hook_path();
+    let current = fs::read_to_string(&hook).unwrap();
+    let previous = current.replace("tracejit-managed-hook:v2", "tracejit-managed-hook:v1");
+    fs::write(&hook, previous).unwrap();
+    success(&mut fixture.hook("upgrade"));
+    assert_eq!(fs::read_to_string(hook).unwrap(), current);
+
+    let edited = current.replace("hook run", "hook changed");
+    fs::write(fixture.hook_path(), edited).unwrap();
+    rejected(&mut fixture.hook("upgrade"), "not an exact v1");
 }
 
 #[test]
@@ -393,17 +409,13 @@ fn skip_is_exact_and_each_execution_writes_one_record() {
         }
         let output = command.output().unwrap();
         let skipped = skip == Some("1");
-        assert_eq!(
-            output.status.code(),
-            Some(i32::from(!skipped)),
-            "{output:?}"
-        );
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
         let records = fixture.records();
         assert_eq!(records.len(), i + 1);
         let record = &records[i];
         assert_eq!(record.source, RunSource::Hook);
-        assert_eq!(record.mode, "release");
+        assert_eq!(record.mode, "hook");
         assert_eq!(
             Path::new(&record.repository),
             fixture.root.canonicalize().unwrap()
@@ -413,9 +425,9 @@ fn skip_is_exact_and_each_execution_writes_one_record() {
             assert_eq!(record.reason_code.as_deref(), Some("TRACEJIT_SKIP"));
             assert!(record.failed_check_ids.is_empty());
         } else {
-            assert_eq!(record.status, RunStatus::Failed);
+            assert_eq!(record.status, RunStatus::Passed);
             assert_eq!(record.reason_code, None);
-            assert_eq!(record.failed_check_ids, ["git.clean_worktree"]);
+            assert!(record.failed_check_ids.is_empty());
         }
     }
 
@@ -426,7 +438,7 @@ fn skip_is_exact_and_each_execution_writes_one_record() {
         .env("TRACEJIT_STATS_PATH", &blocked)
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(stderr.starts_with("tracejit: warning: could not record run stats:"));
@@ -442,5 +454,21 @@ fn skip_is_exact_and_each_execution_writes_one_record() {
     assert_eq!(records.len(), 8);
     assert_eq!(records[7].status, RunStatus::Error);
     assert_eq!(records[7].source, RunSource::Hook);
-    assert_eq!(records[7].mode, "release");
+    assert_eq!(records[7].mode, "hook");
+}
+
+#[test]
+fn release_preset_remains_available_as_an_explicit_hook_option() {
+    let fixture = Fixture::new();
+    fixture.prepare_release();
+    fs::write(fixture.root.join("untracked"), "dirty worktree").unwrap();
+    let daily = fixture.hook("run").output().unwrap();
+    assert_eq!(daily.status.code(), Some(0), "{daily:?}");
+    let release = fixture
+        .hook("run")
+        .args(["--preset", "release"])
+        .output()
+        .unwrap();
+    assert_eq!(release.status.code(), Some(1), "{release:?}");
+    assert!(String::from_utf8_lossy(&release.stdout).contains("git.clean_worktree"));
 }

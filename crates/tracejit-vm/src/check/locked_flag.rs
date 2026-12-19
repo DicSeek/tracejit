@@ -17,11 +17,20 @@ pub(super) fn run<'a>(
         for workflow in workflows {
             for job in &workflow.jobs {
                 for step in &job.steps {
-                    if step.run.as_deref().is_some_and(has_unlocked_command) {
-                        result.fail(format!(
+                    if let Some(script) = step.run.as_deref() {
+                        let (unlocked, uncertain) = analyze_script(script);
+                        if unlocked {
+                            result.fail(format!(
                             "{}: job {:?}, step {} must use --locked for Cargo build, test, and clippy commands.",
                             workflow.path, job.id, step.number,
                         ));
+                        }
+                        if uncertain {
+                            result.warn(format!(
+                                "{}: job {:?}, step {} contains shell expressions that were not analyzed; static commands were still checked.",
+                                workflow.path, job.id, step.number,
+                            ));
+                        }
                     }
                 }
             }
@@ -30,10 +39,40 @@ pub(super) fn run<'a>(
     result
 }
 
-fn has_unlocked_command(script: &str) -> bool {
-    if script.contains("${{") {
-        return false;
+fn analyze_script(script: &str) -> (bool, bool) {
+    let mut unlocked = false;
+    let mut uncertain = false;
+    for line in script.lines() {
+        let (line, dynamic) = mask_expressions(line);
+        uncertain |= dynamic
+            || line
+                .chars()
+                .any(|ch| matches!(ch, '$' | '`' | '\\' | '(' | ')' | '{' | '}' | '<' | '>'));
+        unlocked |= has_unlocked_command(&line);
     }
+    (unlocked, uncertain)
+}
+
+fn mask_expressions(line: &str) -> (String, bool) {
+    let mut masked = String::with_capacity(line.len());
+    let mut remaining = line;
+    let mut found = false;
+    while let Some(start) = remaining.find("${{") {
+        found = true;
+        masked.push_str(&remaining[..start]);
+        let expression = &remaining[start + 3..];
+        let Some(end) = expression.find("}}") else {
+            masked.push(' ');
+            return (masked, true);
+        };
+        masked.push(' ');
+        remaining = &expression[end + 2..];
+    }
+    masked.push_str(remaining);
+    (masked, found)
+}
+
+fn has_unlocked_command(script: &str) -> bool {
     let mut chars = script.chars().chain(std::iter::once('\n')).peekable();
     let mut words = Vec::new();
     let mut word: Option<String> = None;
@@ -107,4 +146,30 @@ fn cargo_is_unlocked(words: &[String]) -> bool {
         }
     }
     targeted && !locked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_expression_does_not_hide_static_commands() {
+        let (unlocked, uncertain) = analyze_script("cargo test\necho ${{ github.ref }}");
+        assert!(unlocked);
+        assert!(uncertain);
+    }
+
+    #[test]
+    fn dynamic_only_script_is_reported_as_uncertain() {
+        let (unlocked, uncertain) = analyze_script("echo ${{ github.ref }}");
+        assert!(!unlocked);
+        assert!(uncertain);
+    }
+
+    #[test]
+    fn dynamic_arguments_do_not_hide_the_cargo_command() {
+        let (unlocked, uncertain) = analyze_script("cargo test ${{ matrix.args }}");
+        assert!(unlocked);
+        assert!(uncertain);
+    }
 }

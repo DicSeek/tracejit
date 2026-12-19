@@ -1,7 +1,7 @@
-use std::{fs, path::Path};
+use std::{fs, path::Path, process::Command};
 
 use serde_json::json;
-use tracejit_vm::check::{CheckError, Preset, check_workspace, gate_check_group};
+use tracejit_vm::check::{CheckError, CheckStatus, Preset, check_workspace, gate_check_group};
 use tracejit_vm::ci::{self, CiOutcome};
 
 const LOCKED: &str = "ci.locked_flag";
@@ -52,9 +52,15 @@ jobs:
     let result = &report.results[0];
     assert_eq!(result.id, LOCKED);
     assert!(!result.passed);
-    assert_eq!(result.diagnostics, (5..=11).map(|step| format!(
-        "{VERIFY}: job \"rust\", step {step} must use --locked for Cargo build, test, and clippy commands."
-    )).collect::<Vec<_>>());
+    let mut expected = (5..=12)
+        .map(|step| format!(
+            "{VERIFY}: job \"rust\", step {step} must use --locked for Cargo build, test, and clippy commands."
+        ))
+        .collect::<Vec<_>>();
+    expected.push(format!(
+        "{VERIFY}: job \"rust\", step 12 contains shell expressions that were not analyzed; static commands were still checked."
+    ));
+    assert_eq!(result.diagnostics, expected);
 
     write(root, CONFIG, "[ci]\nrequire_locked_flag = false");
     assert!(check().unwrap().passed());
@@ -71,8 +77,149 @@ jobs:
 
     write(root, CONFIG, "[ci]");
     write(root, VERIFY, "on: [");
-    assert!(matches!(check(),
-        Err(CheckError::Unavailable("GitHub Actions", message)) if message.contains(VERIFY)));
+    let report = check().unwrap();
+    assert_eq!(report.checks_errored, 1);
+    assert_eq!(report.results[0].id, LOCKED);
+    assert_eq!(report.results[0].status, CheckStatus::Error);
+    assert!(report.results[0].diagnostics[0].contains(VERIFY));
+}
+
+#[test]
+fn dynamic_expressions_warn_without_hiding_static_locked_violations() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    write(
+        root,
+        VERIFY,
+        "on: push\njobs:\n  rust:\n    steps:\n      - run: |\n          cargo test\n          echo ${{ github.ref }}\n",
+    );
+    let report = check_workspace(root, Some(Preset::Ci), Some(&[LOCKED.into()])).unwrap();
+    let result = &report.results[0];
+    assert_eq!(result.status, CheckStatus::Fail);
+    assert!(!result.passed);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|text| text.contains("must use --locked"))
+    );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|text| text.contains("were not analyzed"))
+    );
+
+    write(
+        root,
+        VERIFY,
+        "on: push\njobs:\n  rust:\n    steps:\n      - run: echo ${{ github.ref }}\n",
+    );
+    let report = check_workspace(root, Some(Preset::Ci), Some(&[LOCKED.into()])).unwrap();
+    assert!(!report.passed());
+    assert!(!report.has_blocking());
+    assert_eq!(report.checks_warned, 1);
+    assert_eq!(report.results[0].status, CheckStatus::Warning);
+}
+
+#[test]
+fn file_exceptions_skip_only_matching_findings_and_require_safe_config() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let private_key_header = concat!("-----BEGIN ", "PRIVATE KEY-----\n");
+    write(root, "fixtures/private-key.txt", private_key_header);
+    write(root, "src/private-key.txt", private_key_header);
+    assert!(
+        Command::new("git")
+            .args(["init", "--quiet", "--template="])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args(["add", "."])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    write(
+        root,
+        CONFIG,
+        "[[checks.exceptions]]\ncheck = 'git.no_large_or_secret_files'\npath = 'fixtures/**'\nreason = 'intentional scanner fixture'\n",
+    );
+    let report = check_workspace(
+        root,
+        Some(Preset::RustPersonal),
+        Some(&["git.no_large_or_secret_files".into()]),
+    )
+    .unwrap();
+    assert_eq!(report.status, CheckStatus::Fail);
+    assert_eq!(report.checks_failed, 1);
+    assert_eq!(report.used_exceptions.len(), 1);
+    assert_eq!(report.used_exceptions[0].findings, 1);
+    assert!(report.results[0].diagnostics[0].contains("src/private-key.txt"));
+    assert!(!report.results[0].diagnostics[0].contains("fixtures/private-key.txt"));
+
+    write(
+        root,
+        CONFIG,
+        "[[checks.exceptions]]\ncheck = 'ci.locked_flag'\npath = '**'\nreason = 'unsupported'\n",
+    );
+    assert!(matches!(
+        check_workspace(root, Some(Preset::Ci), None),
+        Err(CheckError::InvalidConfig(message)) if message.contains("currently supports only")
+    ));
+    for invalid_path in ["../outside", "/absolute", "a\\b"] {
+        write(
+            root,
+            CONFIG,
+            &format!(
+                "[[checks.exceptions]]\ncheck = 'git.no_large_or_secret_files'\npath = {invalid_path:?}\nreason = 'reason'\n"
+            ),
+        );
+        assert!(matches!(
+            check_workspace(root, Some(Preset::RustPersonal), Some(&["git.no_large_or_secret_files".into()])),
+            Err(CheckError::InvalidConfig(message)) if message.contains("safe workspace-relative")
+        ));
+    }
+    write(
+        root,
+        CONFIG,
+        "[[checks.exceptions]]\ncheck = 'git.no_large_or_secret_files'\npath = 'fixtures/**'\nreason = '   '\n",
+    );
+    assert!(matches!(
+        check_workspace(root, Some(Preset::RustPersonal), None),
+        Err(CheckError::InvalidConfig(message)) if message.contains("reason must be non-empty")
+    ));
+}
+
+#[test]
+fn independent_check_execution_errors_are_reported_with_other_results() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::create_dir(root.join("LICENSE")).unwrap();
+    write(
+        root,
+        ".github/workflows/ci.yml",
+        "on: [push, pull_request]\njobs: {}\n",
+    );
+    let report = check_workspace(
+        root,
+        Some(Preset::Ci),
+        Some(&["license.text_present".into(), "ci.required_triggers".into()]),
+    )
+    .unwrap();
+    assert_eq!(report.status, CheckStatus::Error);
+    assert_eq!(report.checks_errored, 1);
+    assert_eq!(report.checks_passed, 1);
+    assert!(!report.passed());
+    assert_eq!(report.results[0].status, CheckStatus::Pass);
+    assert_eq!(report.results[1].status, CheckStatus::Error);
+    assert!(report.text(false).contains("执行错误"));
 }
 
 #[test]

@@ -143,6 +143,9 @@ mod tests {
         let report = check_workspace(root, None, Some(&[ID.into()]))?;
         let [result] = report.results.try_into().unwrap();
         assert_eq!(result.id, ID);
+        if result.status == super::super::CheckStatus::Error {
+            return Err(CheckError::Unavailable(ID, result.diagnostics.join(" ")));
+        }
         Ok(result)
     }
 
