@@ -128,6 +128,31 @@ fn supports_workspace_inheritance_globs_excludes_and_local_lock_packages() {
 }
 
 #[test]
+fn supports_member_example_targets() {
+    let root = workspace();
+    write(
+        root.path(),
+        "crates/app/Cargo.toml",
+        r#"
+[package]
+name = "app"
+version.workspace = true
+license.workspace = true
+[dependencies]
+serde.workspace = true
+utils = { path = "../utils" }
+
+[[example]]
+name = "demo"
+path = "examples/demo.rs"
+"#,
+    );
+
+    let report = fast_report(run(root.path(), RUST_WORKSPACE_PREFLIGHT, json!({})));
+    assert_eq!(report["workspace"]["member_count"], 2);
+}
+
+#[test]
 fn business_failures_are_fast_results_not_deopts() {
     let root = workspace();
     write(
